@@ -37,6 +37,10 @@ export class Store {
               btn.outputFormat = 'text';
               appsModified = true;
             }
+            if (!Array.isArray(btn.params)) {
+              btn.params = [];
+              appsModified = true;
+            }
           }
         }
       }

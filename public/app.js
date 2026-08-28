@@ -631,6 +631,11 @@ function createActionTile(app, button) {
   fmtTag.className = `format-badge format-${format}`;
   fmtTag.textContent = format === 'json' ? '{} JSON' : (format === 'markdown' ? '📋 MD' : '📄 LOG');
 
+  const hasParams = Array.isArray(button.params) && button.params.length > 0;
+  if (hasParams) {
+    tile.classList.add('is-parameterized');
+  }
+
   head.append(label, tag, fmtTag);
   info.appendChild(head);
 
@@ -654,7 +659,10 @@ function createActionTile(app, button) {
   controls.className = 'tile-controls';
 
   const trigger = document.createElement('button');
-  trigger.className = `btn-trigger ${isRunning ? 'is-running' : ''}`;
+  trigger.className = `btn-trigger ${isRunning ? 'is-running' : ''} ${hasParams ? 'has-params' : ''}`;
+  if (hasParams) {
+    trigger.title = `${button.label} (${t('hasParamsBadge')})`;
+  }
   if (isRunning) {
     const startTs = button.startedAt || Date.now();
     trigger.title = t('cancelRun');
@@ -688,7 +696,11 @@ function createActionTile(app, button) {
     trigger.innerHTML = `<span>▶</span> <span>${t('run')}</span>`;
     trigger.addEventListener('click', (e) => {
       e.stopPropagation();
-      runButton(app, button);
+      if (hasParams) {
+        openParamModal(app, button);
+      } else {
+        runButton(app, button);
+      }
     });
   }
 
@@ -1244,12 +1256,28 @@ function renderDockHistoryList() {
     time.className = 'history-item-time';
     time.textContent = item.startedAt ? formatDateTime(item.startedAt) : (item.time || '');
 
+    info.append(title, time);
+
+    if (item.params && typeof item.params === 'object' && Object.keys(item.params).length > 0) {
+      const paramsBadge = document.createElement('div');
+      paramsBadge.className = 'history-params-badge';
+      for (const [pk, pv] of Object.entries(item.params)) {
+        if (pv === '' || pv === null || pv === undefined) continue;
+        const pTag = document.createElement('span');
+        pTag.className = 'history-param-tag';
+        pTag.innerHTML = `<span class="history-param-key">${escapeHtml(pk)}:</span>${escapeHtml(String(pv))}`;
+        paramsBadge.appendChild(pTag);
+      }
+      if (paramsBadge.children.length > 0) {
+        info.appendChild(paramsBadge);
+      }
+    }
+
     const format = item.outputFormat || 'text';
     const fmtBadge = document.createElement('span');
     fmtBadge.className = `format-badge format-${format}`;
     fmtBadge.textContent = getFormatBadgeText(format);
 
-    info.append(title, time);
     left.append(badge, info, fmtBadge);
 
     const delBtn = document.createElement('button');
@@ -1286,6 +1314,7 @@ async function renderDockOutput() {
   const item = dockState.history.find(h => h.id === dockState.selectedId);
   const titleEl = $('#dockSessionTitle');
   const badgeEl = $('#dockFormatBadge');
+  const paramsEl = $('#dockParamsChips');
   const bodyEl = $('#dockBody');
   const footLeft = $('#dockFooterLeft');
   const footRight = $('#dockFooterRight');
@@ -1293,6 +1322,7 @@ async function renderDockOutput() {
   if (!item) {
     if (titleEl) titleEl.textContent = `[${dockState.appId || ''} :: ${t('noHistory')}]`;
     if (badgeEl) badgeEl.innerHTML = '';
+    if (paramsEl) paramsEl.innerHTML = '';
     if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--text-muted); padding: 16px; display: block;">${t('noHistory')}</span>`;
     if (footLeft) footLeft.innerHTML = '';
     if (footRight) footRight.innerHTML = '';
@@ -1308,6 +1338,20 @@ async function renderDockOutput() {
   if (badgeEl) {
     badgeEl.className = `format-badge format-${format}`;
     badgeEl.textContent = getFormatBadgeText(format);
+  }
+
+  if (paramsEl) {
+    paramsEl.innerHTML = '';
+    if (item.params && typeof item.params === 'object' && Object.keys(item.params).length > 0) {
+      for (const [pk, pv] of Object.entries(item.params)) {
+        if (pv === '' || pv === null || pv === undefined) continue;
+        const chip = document.createElement('span');
+        chip.className = 'dock-param-chip';
+        chip.title = `${pk}=${pv}`;
+        chip.innerHTML = `<span class="dock-param-chip-key">${escapeHtml(pk)}:</span><span class="dock-param-chip-val">${escapeHtml(String(pv))}</span>`;
+        paramsEl.appendChild(chip);
+      }
+    }
   }
 
   const text = item.output || '';
@@ -1431,6 +1475,8 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
     modal.setAttribute('aria-hidden', 'false');
 
     let settled = false;
+    let backdropMouseDown = false;
+
     function cleanup(result) {
       if (settled) return;
       settled = true;
@@ -1438,6 +1484,7 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
       modal.setAttribute('aria-hidden', 'true');
       confirmBtn.removeEventListener('click', onConfirm);
       cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('mousedown', onMousedown);
       modal.removeEventListener('click', onOverlay);
       document.removeEventListener('keydown', onKeydown);
       resolve(result);
@@ -1445,7 +1492,11 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
 
     function onConfirm(e) { e.stopPropagation(); cleanup(true); }
     function onCancel(e) { e.stopPropagation(); cleanup(false); }
-    function onOverlay(e) { if (e.target === modal) cleanup(false); }
+    function onMousedown(e) { backdropMouseDown = (e.target === modal); }
+    function onOverlay(e) {
+      if (e.target === modal && backdropMouseDown) cleanup(false);
+      backdropMouseDown = false;
+    }
     function onKeydown(e) {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -1458,12 +1509,221 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
 
     confirmBtn.addEventListener('click', onConfirm);
     cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('mousedown', onMousedown);
     modal.addEventListener('click', onOverlay);
     document.addEventListener('keydown', onKeydown);
 
     setTimeout(() => {
       confirmBtn.focus();
     }, 50);
+  });
+}
+
+function openParamModal(app, button) {
+  return new Promise((resolve) => {
+    const modal = $('#paramModal');
+    const titleEl = $('#paramModalTitle');
+    const descEl = $('#paramModalDesc');
+    const fieldsEl = $('#paramModalFields');
+    const formEl = $('#paramModalForm');
+    const resetBtn = $('#paramModalResetBtn');
+    const cancelBtn = $('#paramModalCancelBtn');
+    const closeBtn = $('#paramModalCloseBtn');
+    const runBtn = $('#paramModalRunBtn');
+
+    if (!modal || !fieldsEl || !formEl) {
+      runButton(app, button);
+      resolve(true);
+      return;
+    }
+
+    const appName = app.name || app.id;
+    if (titleEl) titleEl.textContent = `${appName} :: ${button.label}`;
+    if (descEl) descEl.textContent = t('paramModalDesc');
+
+    const storageKey = `appdeck-params:${app.id}:${button.id}`;
+    let savedParams = {};
+    try {
+      savedParams = JSON.parse(localStorage.getItem(storageKey)) || {};
+    } catch {}
+
+    fieldsEl.innerHTML = '';
+    const paramDefs = Array.isArray(button.params) ? button.params : [];
+
+    paramDefs.forEach((p, idx) => {
+      const group = document.createElement('div');
+      group.className = 'param-field-group';
+
+      const labelRow = document.createElement('div');
+      labelRow.className = 'param-field-label-row';
+
+      const lbl = document.createElement('label');
+      lbl.className = 'param-field-label';
+      lbl.innerHTML = `${escapeHtml(p.label || p.name)} ${p.required ? '<span class="param-field-req">*</span>' : ''}`;
+
+      const typeTag = document.createElement('span');
+      typeTag.className = 'param-field-type-tag';
+      typeTag.textContent = p.type || 'string';
+
+      labelRow.append(lbl, typeTag);
+      group.appendChild(labelRow);
+
+      let currentVal = savedParams[p.name];
+      if (currentVal === undefined) {
+        currentVal = p.default !== undefined ? p.default : '';
+      }
+
+      if (p.type === 'text') {
+        const txt = document.createElement('textarea');
+        txt.className = 'param-field-input param-field-textarea';
+        txt.name = p.name;
+        txt.placeholder = p.placeholder || '';
+        txt.value = currentVal ?? '';
+        if (idx === 0) setTimeout(() => txt.focus(), 50);
+        group.appendChild(txt);
+      } else if (p.type === 'boolean') {
+        const chkRow = document.createElement('label');
+        chkRow.className = 'param-field-checkbox-row';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.name = p.name;
+        chk.checked = Boolean(currentVal);
+        const chkTxt = document.createElement('span');
+        chkTxt.textContent = p.placeholder || p.label || p.name;
+        chkRow.append(chk, chkTxt);
+        group.appendChild(chkRow);
+      } else if (p.type === 'select') {
+        const sel = document.createElement('select');
+        sel.className = 'param-field-input';
+        sel.name = p.name;
+        const opts = Array.isArray(p.options) ? p.options : [];
+        opts.forEach((opt) => {
+          const optVal = typeof opt === 'object' ? opt.value : opt;
+          const optLbl = typeof opt === 'object' ? opt.label : opt;
+          const optEl = document.createElement('option');
+          optEl.value = optVal;
+          optEl.textContent = optLbl;
+          if (String(optVal) === String(currentVal)) optEl.selected = true;
+          sel.appendChild(optEl);
+        });
+        if (idx === 0) setTimeout(() => sel.focus(), 50);
+        group.appendChild(sel);
+      } else {
+        const inp = document.createElement('input');
+        inp.type = p.type === 'number' ? 'number' : 'text';
+        inp.className = 'param-field-input';
+        inp.name = p.name;
+        inp.placeholder = p.placeholder || '';
+        inp.value = currentVal ?? '';
+        if (idx === 0) setTimeout(() => inp.focus(), 50);
+        group.appendChild(inp);
+      }
+
+      fieldsEl.appendChild(group);
+    });
+
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+
+    let settled = false;
+    let backdropMouseDown = false;
+
+    function cleanup(result) {
+      if (settled) return;
+      settled = true;
+      modal.classList.add('hidden');
+      modal.setAttribute('aria-hidden', 'true');
+      runBtn.removeEventListener('click', onSubmit);
+      formEl.removeEventListener('submit', onSubmit);
+      if (resetBtn) resetBtn.removeEventListener('click', onReset);
+      if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
+      if (closeBtn) closeBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('mousedown', onMousedown);
+      modal.removeEventListener('click', onOverlay);
+      document.removeEventListener('keydown', onKeydown);
+      resolve(result);
+    }
+
+    function collectValues() {
+      const result = {};
+      for (const p of paramDefs) {
+        const el = formEl.elements[p.name];
+        if (!el) continue;
+        let val;
+        if (p.type === 'boolean') {
+          val = el.checked;
+        } else if (p.type === 'number') {
+          val = el.value.trim() !== '' ? Number(el.value) : (p.default ?? null);
+        } else {
+          val = el.value;
+        }
+
+        const isMissing = val === undefined || val === null || (typeof val === 'string' && val.trim() === '');
+        if (p.required && isMissing && (p.default === undefined || p.default === null || p.default === '')) {
+          if (el.focus) el.focus();
+          toast(t('paramRequiredError').replace('{name}', p.label || p.name), { error: true });
+          return null;
+        }
+        result[p.name] = val;
+      }
+      return result;
+    }
+
+    function onSubmit(e) {
+      if (e) e.preventDefault();
+      const params = collectValues();
+      if (!params) return;
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(params));
+      } catch {}
+      cleanup(true);
+      runButton(app, button, { params });
+    }
+
+    function onReset() {
+      for (const p of paramDefs) {
+        const el = formEl.elements[p.name];
+        if (!el) continue;
+        if (p.type === 'boolean') {
+          el.checked = Boolean(p.default);
+        } else {
+          el.value = p.default !== undefined && p.default !== null ? p.default : '';
+        }
+      }
+    }
+
+    function onCancel(e) {
+      if (e) e.preventDefault();
+      cleanup(false);
+    }
+
+    function onMousedown(e) {
+      backdropMouseDown = (e.target === modal);
+    }
+
+    function onOverlay(e) {
+      if (e.target === modal && backdropMouseDown) cleanup(false);
+      backdropMouseDown = false;
+    }
+
+    function onKeydown(e) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        cleanup(false);
+      } else if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+        onSubmit();
+      }
+    }
+
+    runBtn.addEventListener('click', onSubmit);
+    formEl.addEventListener('submit', onSubmit);
+    if (resetBtn) resetBtn.addEventListener('click', onReset);
+    if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
+    if (closeBtn) closeBtn.addEventListener('click', onCancel);
+    modal.addEventListener('mousedown', onMousedown);
+    modal.addEventListener('click', onOverlay);
+    document.addEventListener('keydown', onKeydown);
   });
 }
 
@@ -1797,6 +2057,209 @@ function openButtonForm(app, button = null) {
   cmdField.appendChild(tplSection);
   body.appendChild(cmdField);
 
+  // Dynamic Parameters Configuration Section
+  let paramsState = Array.isArray(button?.params) ? JSON.parse(JSON.stringify(button.params)) : [];
+
+  const paramsSection = document.createElement('div');
+  paramsSection.className = 'params-editor-section';
+
+  const paramsHeader = document.createElement('div');
+  paramsHeader.className = 'params-editor-header';
+
+  const paramsTitle = document.createElement('div');
+  paramsTitle.className = 'params-editor-title';
+  paramsTitle.innerHTML = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+    <span>${t('paramConfig')}</span>
+  `;
+
+  const addParamBtn = document.createElement('button');
+  addParamBtn.type = 'button';
+  addParamBtn.className = 'ghost-btn';
+  addParamBtn.style.padding = '3px 8px';
+  addParamBtn.style.fontSize = '11px';
+  addParamBtn.textContent = t('addParam');
+  addParamBtn.addEventListener('click', () => {
+    paramsState.push({
+      name: `param_${paramsState.length + 1}`,
+      label: `参数 ${paramsState.length + 1}`,
+      type: 'string',
+      required: false,
+      default: '',
+      placeholder: ''
+    });
+    renderParamsList();
+    renderChips();
+  });
+
+  paramsHeader.append(paramsTitle, addParamBtn);
+  paramsSection.appendChild(paramsHeader);
+
+  const paramsHint = document.createElement('p');
+  paramsHint.className = 'hint';
+  paramsHint.style.margin = '0';
+  paramsHint.textContent = t('paramConfigHint');
+  paramsSection.appendChild(paramsHint);
+
+  const paramsListContainer = document.createElement('div');
+  paramsListContainer.className = 'params-list-container';
+  paramsSection.appendChild(paramsListContainer);
+
+  const chipsBar = document.createElement('div');
+  chipsBar.className = 'param-chips-bar';
+  cmdField.appendChild(chipsBar);
+
+  function renderChips() {
+    chipsBar.innerHTML = '';
+    if (paramsState.length === 0) return;
+    const chipsLabel = document.createElement('span');
+    chipsLabel.style.fontSize = '11px';
+    chipsLabel.style.color = 'var(--text-muted)';
+    chipsLabel.textContent = t('paramTemplateHint');
+    chipsBar.appendChild(chipsLabel);
+
+    paramsState.forEach((p) => {
+      if (!p.name) return;
+      const chip = document.createElement('span');
+      chip.className = 'param-chip';
+      chip.textContent = `{{${p.name}}}`;
+      chip.title = `点击插入 {{${p.name}}} 到命令`;
+      chip.addEventListener('click', () => {
+        const insertText = `{{${p.name}}}`;
+        const start = commandInput.selectionStart ?? commandInput.value.length;
+        const end = commandInput.selectionEnd ?? commandInput.value.length;
+        const before = commandInput.value.substring(0, start);
+        const after = commandInput.value.substring(end);
+        commandInput.value = before + insertText + after;
+        commandInput.selectionStart = commandInput.selectionEnd = start + insertText.length;
+        commandInput.focus();
+      });
+      chipsBar.appendChild(chip);
+    });
+  }
+
+  function renderParamsList() {
+    paramsListContainer.innerHTML = '';
+    if (paramsState.length === 0) {
+      const emptyNote = document.createElement('div');
+      emptyNote.style.fontSize = '11px';
+      emptyNote.style.color = 'var(--text-muted)';
+      emptyNote.style.fontStyle = 'italic';
+      emptyNote.style.padding = '4px 0';
+      emptyNote.textContent = t('noParamsConfigured');
+      paramsListContainer.appendChild(emptyNote);
+      return;
+    }
+
+    paramsState.forEach((p, idx) => {
+      const row = document.createElement('div');
+      row.className = 'param-card-row';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'param-card-row-top';
+
+      const nameInp = textInput(p.name, t('paramName'));
+      nameInp.className = 'param-field-input';
+      nameInp.style.fontSize = '11px';
+      nameInp.addEventListener('input', (e) => {
+        p.name = e.target.value.trim().replace(/[^a-zA-Z0-9_]/g, '');
+        e.target.value = p.name;
+        renderChips();
+      });
+
+      const labelInp = textInput(p.label, t('paramLabel'));
+      labelInp.className = 'param-field-input';
+      labelInp.style.fontSize = '11px';
+      labelInp.addEventListener('input', (e) => {
+        p.label = e.target.value;
+      });
+
+      const typeSel = document.createElement('select');
+      typeSel.className = 'param-field-input';
+      typeSel.style.fontSize = '11px';
+      typeSel.innerHTML = `
+        <option value="string" ${p.type === 'string' ? 'selected' : ''}>${t('typeString')}</option>
+        <option value="number" ${p.type === 'number' ? 'selected' : ''}>${t('typeNumber')}</option>
+        <option value="text" ${p.type === 'text' ? 'selected' : ''}>${t('typeText')}</option>
+        <option value="boolean" ${p.type === 'boolean' ? 'selected' : ''}>${t('typeBoolean')}</option>
+        <option value="select" ${p.type === 'select' ? 'selected' : ''}>${t('typeSelect')}</option>
+      `;
+      typeSel.addEventListener('change', (e) => {
+        p.type = e.target.value;
+        renderParamsList();
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'param-del-btn';
+      delBtn.title = t('delete');
+      delBtn.innerHTML = `✕`;
+      delBtn.addEventListener('click', () => {
+        paramsState.splice(idx, 1);
+        renderParamsList();
+        renderChips();
+      });
+
+      topRow.append(nameInp, labelInp, typeSel, delBtn);
+
+      const botRow = document.createElement('div');
+      botRow.className = 'param-card-row-bottom';
+
+      const defInp = textInput(p.default ?? '', t('paramDefault'));
+      defInp.className = 'param-field-input';
+      defInp.style.fontSize = '11px';
+      defInp.addEventListener('input', (e) => {
+        p.default = p.type === 'number' && e.target.value !== '' ? Number(e.target.value) : e.target.value;
+      });
+
+      const placeholderInp = textInput(p.placeholder ?? '', t('paramPlaceholder'));
+      placeholderInp.className = 'param-field-input';
+      placeholderInp.style.fontSize = '11px';
+      placeholderInp.addEventListener('input', (e) => {
+        p.placeholder = e.target.value;
+      });
+
+      const reqLabel = document.createElement('label');
+      reqLabel.className = 'param-field-checkbox-row';
+      reqLabel.style.fontSize = '11px';
+      const reqChk = document.createElement('input');
+      reqChk.type = 'checkbox';
+      reqChk.checked = Boolean(p.required);
+      reqChk.addEventListener('change', (e) => {
+        p.required = e.target.checked;
+      });
+      const reqText = document.createElement('span');
+      reqText.textContent = t('paramRequired');
+      reqLabel.append(reqChk, reqText);
+
+      botRow.append(defInp, placeholderInp, reqLabel);
+
+      row.append(topRow, botRow);
+
+      if (p.type === 'select') {
+        const optRow = document.createElement('div');
+        optRow.style.marginTop = '4px';
+        const optInp = textInput(Array.isArray(p.options) ? p.options.join(', ') : '', t('paramOptions'));
+        optInp.className = 'param-field-input';
+        optInp.style.fontSize = '11px';
+        optInp.addEventListener('input', (e) => {
+          p.options = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+        });
+        optRow.appendChild(optInp);
+        row.appendChild(optRow);
+      }
+
+      paramsListContainer.appendChild(row);
+    });
+  }
+
+  renderParamsList();
+  renderChips();
+  body.appendChild(paramsSection);
+
   const cwdInput = textInput(button?.cwd ?? '', app.dir ?? '');
   body.appendChild(formField('buttonCwd', cwdInput, 'buttonCwdHint'));
 
@@ -1805,12 +2268,14 @@ function openButtonForm(app, button = null) {
   saveBtn.textContent = t('save');
   saveBtn.addEventListener('click', async () => {
     const id = isEdit ? button.id : (idInput.value.trim() || `btn-${Math.random().toString(36).slice(2, 8)}`);
+    const validParams = paramsState.filter(p => p.name && p.name.trim());
     const payload = {
       label: labelInput.value.trim(),
       type: typeSelect.value,
       outputFormat: formatSelect.value,
       command: commandInput.value.trim() || null,
       cwd: cwdInput.value.trim() || null,
+      params: validParams,
     };
     if (!payload.label) return toast(t('fieldsRequired'), { error: true });
 
@@ -1906,9 +2371,14 @@ async function deleteApp(app) {
 }
 
 /* Run / Cancel Handlers */
-async function runButton(app, button) {
+async function runButton(app, button, { params } = {}) {
   try {
-    await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/run`, { method: 'POST' });
+    const payload = params ? { params } : {};
+    await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
     toast(button.type === 'managed' ? t('started') : t('executed'));
     button.state = 'running';
     button.startedAt = Date.now();
@@ -1928,6 +2398,7 @@ async function runButton(app, button) {
         buttonId: button.id,
         label: button.label,
         outputFormat: button.outputFormat || 'text',
+        params: params || undefined,
         running: true,
         output: '',
         startedAt: Date.now()

@@ -103,3 +103,14 @@ test('startupStatus detects launchd plist on macOS (no side effects)', async () 
   await writeFile(join(agentsDir, 'pm2.frazier.plist'), '<plist/>');
   assert.equal(pm2.startupStatus({ home, user: 'frazier', platform: 'darwin' }), true);
 });
+
+test('start passes env variables to spawn', async () => {
+  const RECORD_ENV = `#!/bin/sh
+echo "$PARAM_TEST_KEY" > "$(dirname "$0")/env.txt"
+`;
+  const { script, dir } = await fakePm2(RECORD_ENV);
+  const pm2 = new Pm2({ pm2Path: script });
+  await pm2.start({ name: 'app-deck', script: 'src/index.js', cwd: '/x', env: { PARAM_TEST_KEY: 'INJECTED_VALUE_123' } });
+  const envOut = await readFile(join(dir, 'bin', 'env.txt'), 'utf8');
+  assert.equal(envOut.trim(), 'INJECTED_VALUE_123');
+});

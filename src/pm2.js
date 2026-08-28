@@ -6,9 +6,9 @@ import { join } from 'node:path';
 
 const PM2_NAME = 'app-deck';
 
-function runCli(pm2Path, args, { timeoutMs = 20000 } = {}) {
+function runCli(pm2Path, args, { timeoutMs = 20000, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(pm2Path, args, { shell: false });
+    const child = spawn(pm2Path, args, { shell: false, env });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -46,12 +46,12 @@ export class Pm2 {
     return runCli(this.pm2Path, args);
   }
 
-  async start({ name = PM2_NAME, script = 'src/index.js', cwd = process.cwd(), args = [], noAutorestart = true, noTreekill = true } = {}) {
+  async start({ name = PM2_NAME, script = 'src/index.js', cwd = process.cwd(), args = [], env = {}, noAutorestart = true, noTreekill = true } = {}) {
     const cliArgs = ['start', script, '--name', name, '--cwd', cwd];
     if (noAutorestart) cliArgs.push('--no-autorestart');
     if (noTreekill) cliArgs.push('--no-treekill');
     if (args.length > 0) cliArgs.push('--', ...args);
-    await this._spawn(cliArgs);
+    await runCli(this.pm2Path, cliArgs, { env: { ...process.env, ...env } });
   }
 
   async stop(name = PM2_NAME) {

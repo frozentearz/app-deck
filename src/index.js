@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Executor } from './executor.js';
 import { Pm2 } from './pm2.js';
 import { Store } from './store.js';
+import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
+import { createMcpServer } from './mcp.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -17,6 +19,8 @@ const DEFAULT_DATA_DIR = join(homedir(), '.app-deck');
 const APP_ID_RE = /^[a-z0-9-]+$/;
 const BUTTON_TYPES = ['managed', 'exec'];
 const BUTTON_OUTPUT_FORMATS = ['text', 'json', 'markdown'];
+const PARAM_TYPES = ['string', 'text', 'number', 'select', 'boolean'];
+const PARAM_NAME_RE = /^[a-zA-Z0-9_]+$/;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -76,6 +80,35 @@ function normalizeApp(input, { id } = {}) {
   return app;
 }
 
+function normalizeParam(p) {
+  if (!p || typeof p !== 'object') throw new Error('param must be an object');
+  const name = p.name;
+  if (!name || typeof name !== 'string' || !PARAM_NAME_RE.test(name)) {
+    throw new Error(`param name "${name}" invalid (a-zA-Z0-9_)`);
+  }
+  const label = p.label && typeof p.label === 'string' ? p.label : name;
+  const type = p.type ?? 'string';
+  if (!PARAM_TYPES.includes(type)) {
+    throw new Error(`param type must be one of ${PARAM_TYPES.join(',')}`);
+  }
+  const required = Boolean(p.required);
+  let def = p.default;
+  if (def === undefined) {
+    def = type === 'boolean' ? false : (type === 'number' ? null : '');
+  }
+  const placeholder = p.placeholder ? String(p.placeholder) : '';
+  const options = Array.isArray(p.options) ? p.options : [];
+  return {
+    name,
+    label,
+    type,
+    required,
+    default: def,
+    placeholder,
+    options,
+  };
+}
+
 function normalizeButton(input, { appId, id } = {}) {
   const buttonId = id ?? input.id;
   if (!buttonId || typeof buttonId !== 'string' || !APP_ID_RE.test(buttonId)) {
@@ -87,6 +120,12 @@ function normalizeButton(input, { appId, id } = {}) {
   if (!BUTTON_OUTPUT_FORMATS.includes(outputFormat)) {
     throw new Error(`outputFormat must be one of ${BUTTON_OUTPUT_FORMATS.join(',')}`);
   }
+  const params = [];
+  if (Array.isArray(input.params)) {
+    for (const p of input.params) {
+      params.push(normalizeParam(p));
+    }
+  }
   return {
     id: buttonId,
     label: input.label,
@@ -95,15 +134,63 @@ function normalizeButton(input, { appId, id } = {}) {
     cwd: input.cwd ?? null,
     shell: input.shell ?? true,
     outputFormat,
+    params,
   };
 }
 
-function pm2Name(appId, buttonId) {
+export function pm2Name(appId, buttonId) {
   return `${appId}-${buttonId}`;
 }
 
 function buttonChanged(a, b) {
-  return a.type !== b.type || a.command !== b.command || a.cwd !== b.cwd || a.shell !== b.shell || a.outputFormat !== b.outputFormat;
+  return a.type !== b.type || a.command !== b.command || a.cwd !== b.cwd || a.shell !== b.shell || a.outputFormat !== b.outputFormat || JSON.stringify(a.params || []) !== JSON.stringify(b.params || []);
+}
+
+export function resolveParamsAndCommand(command, declaredParams = [], passedParams = {}) {
+  const resolvedParams = {};
+  const extraEnv = {};
+
+  if (declaredParams && declaredParams.length > 0) {
+    for (const p of declaredParams) {
+      let val = passedParams[p.name];
+      const isValMissing = val === undefined || val === null || (typeof val === 'string' && val.trim() === '');
+      if (isValMissing) {
+        const hasDefault = p.default !== undefined && p.default !== null && p.default !== '';
+        if (p.required && !hasDefault) {
+          throw new Error(`参数 [${p.label || p.name}] 为必填项`);
+        }
+        val = p.default !== undefined ? p.default : '';
+      }
+      if (p.type === 'number' && val !== '' && val !== null && val !== undefined) {
+        val = Number(val);
+        if (isNaN(val)) throw new Error(`参数 [${p.label || p.name}] 必须为有效数字`);
+      } else if (p.type === 'boolean') {
+        val = Boolean(val);
+      }
+      resolvedParams[p.name] = val;
+      extraEnv[`PARAM_${p.name.toUpperCase()}`] = String(val);
+    }
+    for (const [k, v] of Object.entries(passedParams || {})) {
+      if (resolvedParams[k] === undefined && v !== undefined && v !== null) {
+        resolvedParams[k] = v;
+        extraEnv[`PARAM_${k.toUpperCase()}`] = String(v);
+      }
+    }
+  } else {
+    for (const [k, v] of Object.entries(passedParams || {})) {
+      if (v !== undefined && v !== null) {
+        resolvedParams[k] = v;
+        extraEnv[`PARAM_${k.toUpperCase()}`] = String(v);
+      }
+    }
+  }
+
+  const resolvedCommand = (command || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
+    const v = resolvedParams[key] !== undefined ? resolvedParams[key] : (passedParams[key] ?? '');
+    return String(v);
+  });
+
+  return { resolvedCommand, resolvedParams, extraEnv };
 }
 
 async function teardownButton(pm2, store, runs, appId, button) {
@@ -159,11 +246,34 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     return { ...app, buttons };
   }
 
+  const mcpSessions = new Map();
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
     const { pathname } = url;
     const parts = pathname.split('/').filter(Boolean);
     try {
+      if (pathname === '/sse' && req.method === 'GET') {
+        const sseTransport = new SSEServerTransport('/messages', res);
+        const { port } = server.address() || {};
+        const baseUrl = port ? `http://127.0.0.1:${port}` : undefined;
+        const mcp = createMcpServer({ store, baseUrl });
+        mcpSessions.set(sseTransport.sessionId, { transport: sseTransport, mcp });
+        req.on('close', () => {
+          mcpSessions.delete(sseTransport.sessionId);
+        });
+        await mcp.connect(sseTransport);
+        return;
+      }
+      if (pathname === '/messages' && req.method === 'POST') {
+        const sessionId = url.searchParams.get('sessionId');
+        const session = mcpSessions.get(sessionId);
+        if (!session) {
+          return send(res, 404, { error: 'Session not found' });
+        }
+        await session.transport.handlePostMessage(req, res);
+        return;
+      }
       if (pathname.startsWith('/api/')) {
         await route(parts, req, res);
       } else {
@@ -178,34 +288,34 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
   });
 
   async function route(parts, req, res) {
-    const [a1, a2, a3, a4, a5, a6] = parts;
-    if (a1 !== 'api') return notFound(res);
-    if (a2 === 'health' && parts.length === 2) return handleHealth(res);
-    if (a2 === 'system' && parts.length === 3) return handleSystem(a3, req, res);
-    if (a2 === 'export' && parts.length === 2) return send(res, 200, { apps: store.listApps() });
-    if (a2 === 'import' && parts.length === 2) return handleImport(req, res);
-    if ((a2 === 'agent-guide' || a2 === 'agent_guide' || a2 === 'aiusage' || a2 === 'ai-usage') && parts.length === 2) return handleAgentGuide(res);
-    if (a2 !== 'apps') return notFound(res);
+    const [prefix, resource, appId, subResource, buttonId, action] = parts;
+    if (prefix !== 'api') return notFound(res);
+    if (resource === 'health' && parts.length === 2) return handleHealth(res);
+    if (resource === 'system' && parts.length === 3) return handleSystem(appId, req, res);
+    if (resource === 'export' && parts.length === 2) return send(res, 200, { apps: store.listApps() });
+    if (resource === 'import' && parts.length === 2) return handleImport(req, res);
+    if (resource === 'agent-guide' && parts.length === 2) return handleAgentGuide(res);
+    if (resource !== 'apps') return notFound(res);
 
-    if (a3 === undefined) return handleApps(req, res);
-    if (a4 === 'logs' && parts.length === 4) return handleAppLogs(req, res, a3);
-    if (a4 === 'logs' && parts.length === 5) return handleAppLogEntry(req, res, a3, parts[4]);
-    if (a4 === 'status' && parts.length === 4) return handleAppStatus(res, a3);
-    if (a4 === 'open-terminal' && parts.length === 4) return handleOpenTerminal(req, res, a3);
-    if (a4 === undefined) return handleApp(req, res, a3);
-    if (a4 !== 'buttons') return notFound(res);
-    if (a5 === undefined) {
-      const app = store.getApp(a3);
+    if (appId === undefined) return handleApps(req, res);
+    if (subResource === 'logs' && parts.length === 4) return handleAppLogs(req, res, appId);
+    if (subResource === 'logs' && parts.length === 5) return handleAppLogEntry(req, res, appId, parts[4]);
+    if (subResource === 'status' && parts.length === 4) return handleAppStatus(res, appId);
+    if (subResource === 'open-terminal' && parts.length === 4) return handleOpenTerminal(req, res, appId);
+    if (subResource === undefined) return handleApp(req, res, appId);
+    if (subResource !== 'buttons') return notFound(res);
+    if (buttonId === undefined) {
+      const app = store.getApp(appId);
       if (!app) return notFound(res);
       return send(res, 200, app.buttons);
     }
-    if (a6 === undefined) return handleButton(req, res, a3, a5);
-    if (a6 === 'run') return handleRun(req, res, a3, a5);
-    if (a6 === 'cancel') return handleCancel(res, a3, a5);
-    if (a6 === 'status') return handleStatus(res, a3, a5);
-    if (a6 === 'logs' && parts.length === 6) return handleLogs(req, res, a3, a5);
-    if (a6 === 'logs' && parts.length === 7) return handleButtonLogEntry(req, res, a3, a5, parts[6]);
-    if (a6 === 'stream') return handleStream(req, res, a3, a5);
+    if (action === undefined) return handleButton(req, res, appId, buttonId);
+    if (action === 'run') return handleRun(req, res, appId, buttonId);
+    if (action === 'cancel') return handleCancel(res, appId, buttonId);
+    if (action === 'status') return handleStatus(res, appId, buttonId);
+    if (action === 'logs' && parts.length === 6) return handleLogs(req, res, appId, buttonId);
+    if (action === 'logs' && parts.length === 7) return handleButtonLogEntry(req, res, appId, buttonId, parts[6]);
+    if (action === 'stream') return handleStream(req, res, appId, buttonId);
     return notFound(res);
   }
 
@@ -215,12 +325,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
 
   async function handleAgentGuide(res) {
     try {
-      let content;
-      try {
-        content = await readFile(join(projectRoot, 'docs', 'AGENT_GUIDE.md'), 'utf8');
-      } catch {
-        content = await readFile(join(projectRoot, 'docs', 'AIUsage.md'), 'utf8');
-      }
+      const content = await readFile(join(projectRoot, 'docs', 'AGENT_GUIDE.md'), 'utf8');
       send(res, 200, { content });
     } catch {
       send(res, 404, { error: 'AGENT_GUIDE.md not found' });
@@ -446,6 +551,23 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     if (!cwd) {
       return send(res, 400, { error: '请先配置项目路径与项目按钮的脚本' });
     }
+
+    let body = {};
+    try {
+      body = await readBody(req);
+    } catch {}
+
+    const passedParams = body.params || {};
+    let resolvedCommand, resolvedParams, extraEnv;
+    try {
+      const resParams = resolveParamsAndCommand(button.command, button.params || [], passedParams);
+      resolvedCommand = resParams.resolvedCommand;
+      resolvedParams = resParams.resolvedParams;
+      extraEnv = resParams.extraEnv;
+    } catch (err) {
+      return badRequest(res, err.message);
+    }
+
     const key = `${appId}/${buttonId}`;
     const name = pm2Name(appId, buttonId);
     const runId = `r${Date.now().toString(36)}${randomBytes(2).toString('hex')}`;
@@ -456,7 +578,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
       }
       const run = { state: 'running', executor: null, startedAt: null, runId };
       runs[key] = run;
-      const executor = new Executor({ command: button.command, cwd, shell: button.shell });
+      const executor = new Executor({ command: resolvedCommand, cwd, shell: button.shell, env: extraEnv });
       run.executor = executor;
       executor.on('running', ({ startedAt }) => {
         run.startedAt = startedAt;
@@ -472,6 +594,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
           summary: result.summary,
           output: result.output,
           outputFormat: button.outputFormat ?? 'text',
+          params: Object.keys(resolvedParams).length > 0 ? resolvedParams : undefined,
         };
         persistHistory(appId, buttonId, entry).catch(() => {});
         runs[key] = { state: 'idle', lastResult: result };
@@ -484,13 +607,14 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
         if (status.online) return send(res, 409, { error: 'already running' });
         const shell = process.platform === 'win32' ? 'cmd' : 'bash';
         const flag = process.platform === 'win32' ? '/c' : '-c';
-        await pm2.start({ name, script: shell, cwd, args: [flag, button.command] });
+        await pm2.start({ name, script: shell, cwd, args: [flag, resolvedCommand], env: extraEnv });
         const now = Date.now();
         persistHistory(appId, buttonId, {
           id: runId, startedAt: now, finishedAt: now,
           exitCode: 0, success: true, killed: false,
           summary: `pm2 start ${name}`, output: '',
           outputFormat: button.outputFormat ?? 'text',
+          params: Object.keys(resolvedParams).length > 0 ? resolvedParams : undefined,
         }).catch(() => {});
         send(res, 202, { state: 'running', runId });
       } catch (err) {
@@ -642,7 +766,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
       const entries = [];
       for (const b of app.buttons) {
         for (const e of store.listHistory(appId, b.id)) {
-          entries.push({ ...e, buttonId: b.id, label: b.label, outputFormat: b.outputFormat || e.outputFormat || 'text' });
+          entries.push({ ...e, buttonId: b.id, label: b.label, outputFormat: b.outputFormat || e.outputFormat || 'text', params: e.params || undefined });
         }
       }
       entries.sort((a, b) => b.startedAt - a.startedAt);
@@ -673,23 +797,10 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     }
   }
 
-  /** 端口探活：每次调用真实 TCP 连接（无缓存） */
-  async function probeApp(appId, port) {
-    if (!port) return null;
-    return new Promise((resolve) => {
-      const socket = new net.Socket();
-      socket.setTimeout(2000);
-      socket.once('connect', () => { socket.destroy(); resolve(true); });
-      socket.once('timeout', () => { socket.destroy(); resolve(false); });
-      socket.once('error', () => resolve(false));
-      socket.connect(port, '127.0.0.1');
-    });
-  }
-
   async function handleAppStatus(res, appId) {
     const app = store.getApp(appId);
     if (!app) return notFound(res);
-    const online = await probeApp(appId, app.port);
+    const online = await probeTcp(app.port);
     send(res, 200, { online });
   }
 
@@ -726,6 +837,18 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
   }
 
   return server;
+}
+
+export function probeTcp(port, host = '127.0.0.1', timeoutMs = 2000) {
+  if (!port) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('timeout', () => { socket.destroy(); resolve(false); });
+    socket.once('error', () => resolve(false));
+    socket.connect(port, host);
+  });
 }
 
 export function openNativeTerminal(dir) {

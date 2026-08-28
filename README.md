@@ -23,7 +23,9 @@
 - **支持网页实时修改按钮的脚本**：在网页端随时点击编辑修改按钮的执行脚本（例如将 `tail -1 logs/catalina.log` 秒级调整为 `tail -10 logs/catalina.log`），保存即时持久化生效，无需重启服务或改配置文件。
 - **项目置顶**：常用项目一键置顶（Pinned），多项目置顶按时间智能排序。
 - **按钮级多模态渲染**：支持按钮声明 `outputFormat`，Dock 自动呈现 **JSON 折叠语法树**、**Markdown 图文** 与 **Mermaid 高清架构图**。
-- **AI 自动化接入与跨 Agent 运维**：完备的 RESTful API，人类与 AI 共享一套项目运维资产，换用任何新 Agent 均可一键接管，杜绝脚本散落。
+- **轻量参数化按钮 (Param Schema)**：支持按钮定义动态参数规格（文本/数值/选择/布尔），交互弹窗安全输入，双轨支持 `{{key}}` 命令模板安全插值与 `PARAM_<KEY>` 环境变量自动注入。
+- **内置原生 MCP Server (Model Context Protocol)**：自带标准 MCP 服务，支持 stdio 与 HTTP/SSE 双通道，无缝接入 Claude Desktop、Cursor、Antigravity、OpenCode 等 AI Agent，支持资源秒级预热（`appdeck://apps`）。
+- **AI 自动化接入与跨 Agent 运维**：人类与 AI 共享一套项目运维资产，换用任何新 Agent 均可一键接管，杜绝脚本散落。
 
 ---
 
@@ -31,11 +33,13 @@
 
 | 特性 | 说明 |
 |---|---|
+| **原生 MCP Server 支持** | 内置标准 Model Context Protocol，支持 Claude/Cursor 一键挂载 5 大 Tools 与 Resources 资源预热 |
+| **轻量参数化表单** | 按钮声明 `params` Schema，弹窗安全输入，支持模板替换与 `PARAM_*` 环境变量注入 |
 | **项目台账** | 项目分组与按钮卡片，一屏流直观布局，无繁琐层级 |
 | **项目置顶** | 卡片一键置顶/取消置顶，最新置顶自动排在最前 |
 | **一键本地终端** | 卡片一键唤醒本地终端（Terminal / Windows Terminal / Linux）并自动 `cd` 进入项目目录 |
 | **按钮级多模态输出** | 按钮声明 `outputFormat`，Dock 自动精准直显（📄 文本 / {} JSON 树 / 📋 Markdown 与 **Mermaid 架构图**） |
-| **工作区 Master-Detail 底部 Dock** | 底部沉浸式工作区，左栏项目隔离执行记录流水账，右栏多模态输出实时渲染、一键复制与 Grep 过滤 |
+| **工作区 Master-Detail 底部 Dock** | 底部沉浸式工作区，左栏执行流水与实时参数展示，右栏多模态输出实时渲染、一键复制与 Grep 过滤 |
 | **跨 Agent 运维中枢** | 集中收敛管理各项目常用运维命令，杜绝不同 Agent 把脚本乱写在各目录 |
 | **F/Esc 极速键盘流** | 支持按 **`F`** 唤醒/切换全屏、按 **`Esc`** 还原/收起 Dock，右上角对称配备 `<kbd>F</kbd>` 与 `<kbd>Esc</kbd>` 实体热键指引 |
 | **SSE 实时流式日志** | 毫秒级流式输出管道，执行中实时滚动推流，支持进程强杀（Cancel）与暂停自动滚动 |
@@ -49,7 +53,7 @@
 | **深浅色与色盘** | 默认 Obsidian 深色空间，支持深浅外观切换及 4 套精调主题强调色 |
 | **跨平台支持** | 完整支持 macOS、Linux 与 Windows（含 GBK/UTF-8 智能双轨解码） |
 | **开机自启** | macOS 用户级 launchd 一键开关（无密码免弹窗）|
-| **AI 自动对接** | 幂等 HTTP API，顶部内置「AI 接入」按钮一键复制对接提示词 |
+| **AI 自动对接** | 幂等 HTTP API 与 MCP 原生协议直连，顶部内置「AI 接入」按钮一键复制对接提示词 |
 
 ---
 
@@ -57,27 +61,36 @@
 
 ```mermaid
 flowchart TD
-    subgraph Client ["前端客户端 WebUI"]
+    subgraph HumanClient ["前端客户端 WebUI (人类控制台)"]
         UI["App-Deck 控制台 (SPA)"]
-        UI -->|"i18n / 响应式布局 / 快捷键 ⌘K / 主题色盘 / 实时探活"| UI
+        UI -->|"i18n / 响应式布局 / 快捷键 ⌘K / 参数弹窗 / 主题色盘"| UI
     end
 
-    subgraph Backend ["后端服务 (Node.js :6969)"]
-        Router["HTTP API 路由调度"]
+    subgraph AIAgents ["AI Agent 生态 (Claude Desktop / Cursor / Antigravity / OpenCode)"]
+        Agent["AI 工程师 / 运维 Agent"]
+    end
+
+    subgraph Backend ["后端服务与协议中枢 (Node.js :6969)"]
+        Router["HTTP API 路由调度 & SSE 端点"]
+        McpServer["内置 MCP Server<br/>(stdio 通道 / SSE 通道)"]
+        ParamEngine["参数校验与模板插值引擎<br/>({{key}} 替换 & PARAM_* 注入)"]
         Store["数据存储引擎 (Store)"]
         Probe["TCP 端口探活引擎"]
         
         UI <==>|"RESTful API / SSE Stream"| Router
+        Agent <==>|"MCP 协议 (stdio / SSE / Resources)"| McpServer
+        McpServer --> Router
+        Router --> ParamEngine
         Router --> Store
         Router --> Probe
     end
 
     subgraph Execution ["双模执行层"]
         PM2["pm2 守护进程管理器<br/>(长期常驻 / 自启 / 崩溃自愈)"]
-        Subprocess["Subprocess 执行器<br/>(单次脚本 / 输出捕获 / 超时取消 / 实时推流)"]
+        Subprocess["Subprocess 执行器<br/>(单次脚本 / 环境变量注入 / 输出捕获 / 超时取消 / 实时推流)"]
         
-        Router -->|"managed 模式"| PM2
-        Router -->|"exec 模式"| Subprocess
+        ParamEngine -->|"managed 模式"| PM2
+        ParamEngine -->|"exec 模式"| Subprocess
     end
 
     subgraph Storage ["持久化层 (~/.app-deck/)"]
@@ -93,7 +106,7 @@ flowchart TD
     Subprocess -->|"自动化执行"| TargetScripts["构建 / 依赖 / 运维脚本"]
 ```
 
-- **后端**：Node.js（>= 18），RESTful HTTP API 为第一等公民，UI 仅作为 API 的轻量客户端。
+- **后端**：Node.js（>= 18），RESTful HTTP API 与 MCP Server 双轨并行，UI 仅作为 API 的轻量客户端。
 - **数据持久化**：`~/.app-deck/apps.json`（项目配置）与 `~/.app-deck/history.json`（执行历史）。
 - **默认端口**：固定 `6969`。
 
@@ -148,7 +161,8 @@ pm2 stop app-deck              # 停止服务
 ```
 app-deck/
 ├── src/            # 后端核心源码
-│   ├── index.js    # HTTP API 服务入口与路由
+│   ├── index.js    # HTTP API 服务入口与路由调度
+│   ├── mcp.js      # 内置 MCP Server (Tools 与 Resources 资源预热)
 │   ├── store.js    # JSON 数据持久化引擎
 │   ├── executor.js # 跨平台 Subprocess 执行器 (含 Buffer 解码与 SSE 事件源)
 │   └── pm2.js      # pm2 CLI 守护进程集成封装
@@ -158,9 +172,12 @@ app-deck/
 │   ├── app.js      # 客户端交互、探活、多模输出渲染与流式监听
 │   └── i18n.js     # 中英双语国际化字典
 ├── test/           # 自动化测试用例 (node:test)
+│   ├── api.test.js # REST API 与执行器集成测试
+│   ├── mcp.test.js # MCP Server (stdio & SSE & Resources) 测试
+│   └── pm2.test.js # pm2 进程管理集成测试
 ├── docs/           # 项目文档与资源
 │   ├── images/     # UI 界面预览截图
-│   └── AGENT_GUIDE.md # AI Agent 接入规范与 API 完整参考
+│   └── AGENT_GUIDE.md # AI Agent 接入规范与 API / MCP 完整参考
 └── package.json
 ```
 
@@ -171,21 +188,23 @@ app-deck/
 项目内置完整的端到端与单元测试套件：
 
 ```bash
-npm test            # 运行全部 54 项自动化测试用例 (node --test)
+npm test            # 运行全部 66 项自动化测试用例 (node --test)
 ```
 
 ---
 
 ## 文档与 AI 接入
 
-- [AI 接入指南与 API 规范文档](docs/AGENT_GUIDE.md)
-- 点击控制台右上角 **「AI 接入」** 按钮，可直接复制适配给大语言模型的专用 Prompt，助您通过 AI 助手自动化管理所有项目。
+- [AI 接入指南与 API / MCP 规范文档](docs/AGENT_GUIDE.md)
+- 点击控制台右上角 **「AI 接入」** 按钮，可直接复制适配给大语言模型的专用 Prompt 与 MCP 配置，助您通过 AI 助手自动化管理所有项目。
 
 ---
 
-## 功能迭代与 TODO 计划
+## 功能迭代与交付记录
 
 ### 已交付特性
+- [x] **内置原生 MCP Server 支持**：支持 `stdio` 与 `HTTP/SSE` 双通道，提供 5 大 Tools 与 `appdeck://apps` Resources 资源预热。
+- [x] **轻量参数化按钮 (Param Schema)**：支持文本、数值、下拉选择等参数规格，支持 `{{key}}` 模板插值与 `PARAM_*` 环境变量注入。
 - [x] **一键唤醒本地终端**：跨平台（macOS / Windows / Linux）自动 `cd` 唤醒本地终端。
 - [x] **按钮级输出格式声明与 Dock 自动多模态渲染**：支持按按钮定义 `outputFormat`（ANSI 彩色文本 / JSON 折叠语法树 / Markdown 与 Mermaid 架构图），Dock 自动精准直显。
 - [x] **跨 Agent 协同运维中枢**：统一项目运维资产，消除跨工具脚本散落，提供标准 4 步接管 SOP。

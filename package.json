@@ -6,12 +6,20 @@
   "license": "MIT",
   "type": "module",
   "main": "src/index.js",
+  "bin": {
+    "app-deck-mcp": "./src/mcp.js"
+  },
   "engines": {
     "node": ">=18"
   },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test"
+    "test": "node --test --test-timeout=15000",
+    "mcp": "node src/mcp.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "zod": "^4.4.3"
   }
 }

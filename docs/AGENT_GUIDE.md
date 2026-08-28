@@ -1,6 +1,6 @@
-# AI 接入指南与 API 文档
+# AI 接入指南与 API / MCP 文档
 
-> **文档版本 (Document Version)**: `v2.5.0` (2026-08-24)
+> **文档版本 (Document Version)**: `v3.0.0` (2026-08-28)
 > 
 > **设计初衷与核心价值：**
 > 
@@ -8,19 +8,20 @@
 > 
 > 1. **用户通过 Web 界面统一查看**：用户可以直接在 Web 控制台查看各个项目的快捷功能与运行状态，并享受 JSON 语法树、Markdown 与 Mermaid 架构图的自动渲染；
 > 2. **AI 代为执行与跨 Agent 运维**：
->    - 用户可以让 AI 代为执行某个按钮；
->    - **跨 Agent 一键接管**：就算跨不同的 Agent（比如 Claude、Cursor 等），也只要一键复制界面顶部的 AI 接入文档发给 Agent，任何新 Agent 都能立刻通过 API 接管运维工作；
->    - **统一管理，避免脚本散落**：实现跨 Agent 运维，彻底避免不同的 Agent 把脚本随地写在各个地方、难以管理和维护的混乱局面。
+>    - **原生 MCP 支持**：内置标准 Model Context Protocol (MCP) Server，支持 Claude Desktop / Cursor / Antigravity 一键挂载为原生 Tool；
+>    - **跨 Agent 一键接管**：跨不同 Agent 只要通过 MCP 工具或 REST API，任何 Agent 都能立刻安全接管项目与参数化按钮调度；
+>    - **统一管理，避免脚本散落**：彻底避免不同的 Agent 把脚本随地写在各个地方、难以管理和维护的混乱局面。
 
 ## 目录
 
+0. [Model Context Protocol (MCP) 原生接入（推荐）](#0-model-context-protocol-mcp-原生接入推荐)
 1. [接入流程](#1-接入流程)
    - [1.1 注册后三维验收闭环与破坏性按钮安全防御矩阵](#11-注册后三维验收闭环与破坏性按钮安全防御矩阵)
 2. [基础信息](#2-基础信息)
 3. [API 约定](#3-api-约定)
 4. [数据模型](#4-数据模型)
    - [4.1 type 选择规则与 pm2 托管 (managed) 铁律](#41-type-选择规则与-pm2-托管-managed-铁律)
-   - [4.2 命令静态性与零交互铁律](#42-命令静态性与零交互铁律)
+   - [4.2 动态参数传参与零交互铁律](#42-动态参数传参与零交互铁律)
    - [4.3 按钮命令支持的 4 种脚本形态](#43-按钮命令支持的-4-种脚本形态)
 5. [接口清单](#5-接口清单)
    - [5.1 项目 CRUD](#51-项目-crud)
@@ -36,6 +37,50 @@
 7. [幂等与并发](#7-幂等与并发)
 8. [最佳实践](#8-最佳实践)
 9. [按钮输出多模态格式化规范](#9-按钮输出多模态格式化规范)
+
+---
+
+## 0. Model Context Protocol (MCP) 原生接入（推荐）
+
+App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE 模式**。
+
+### 0.1 客户端一键配置
+
+#### Claude Desktop / Cursor / Windsurf (`claude_desktop_config.json` 或 `.cursor/mcp.json`)
+```json
+{
+  "mcpServers": {
+    "app-deck": {
+      "command": "node",
+      "args": ["/Users/frazier/Project/Personal/app-deck/src/mcp.js"],
+      "env": {
+        "APP_DECK_URL": "http://127.0.0.1:6969"
+      }
+    }
+  }
+}
+```
+
+#### HTTP / SSE 模式（远程连接或 Web Agent）
+* **SSE Endpoint**: `http://localhost:6969/sse`
+* **Messages Endpoint**: `http://localhost:6969/messages`
+
+### 0.2 MCP Tools 清单
+
+| Tool 名称 | 功能描述 | 参数 |
+|:---|:---|:---|
+| `list_apps` | 枚举所有登记的项目、端口、在线状态及按钮（含 `params` 参数定义） | 无 |
+| `run_button` | 执行指定项目的按钮，支持传递动态参数字典 `params`，自动等待结果返回完整日志 | `app_id` (必填), `button_id` (必填), `params` (可选), `wait_timeout_ms` (可选，默认 30s) |
+| `get_app_logs` | 获取项目的最新执行历史流水账 | `app_id` (必填), `button_id` (可选), `limit` (可选，默认 10) |
+| `get_app_status` | 实时探活项目端口与在线状态 | `app_id` (必填) |
+| `stop_button` | 强制终止正在运行的任务或停止 pm2 托管服务 | `app_id` (必填), `button_id` (必填) |
+
+### 0.3 MCP Resources 资源预热清单
+
+| 资源 URI | 资源名称 | 描述 |
+|:---|:---|:---|
+| `appdeck://apps` | 全量项目台账 | 提供所有已登记项目的完整配置、端口、在线状态及全部按钮与参数 Schema，支持开局秒级预热 |
+| `appdeck://apps/{appId}` | 单项目配置详情 | 提供指定项目的专属按钮与参数 Schema（如 `appdeck://apps/tomcat`） |
 
 ---
 
@@ -157,13 +202,29 @@ flowchart LR
 
 ```json
 {
-  "id": "start",
-  "label": "启动",
-  "type": "managed",
-  "command": "npm run dev",
+  "id": "search-rag",
+  "label": "知识库检索",
+  "type": "exec",
+  "command": "python3 query.py --q \"{{query}}\" --limit {{limit}}",
   "cwd": "/path/to/blog",
   "shell": true,
-  "outputFormat": "text"
+  "outputFormat": "json",
+  "params": [
+    {
+      "name": "query",
+      "label": "关键词",
+      "type": "string",
+      "required": true,
+      "placeholder": "输入检索词"
+    },
+    {
+      "name": "limit",
+      "label": "召回条数",
+      "type": "number",
+      "required": false,
+      "default": 5
+    }
+  ]
 }
 ```
 
@@ -172,10 +233,23 @@ flowchart LR
 | `id` | string | ✅ | 按钮唯一标识（app 内唯一），不可变 |
 | `label` | string | ✅ | 显示名称 |
 | `type` | string | ✅ | `managed` = pm2 托管（守护/自启/崩溃重启）；`exec` = 一次性执行 |
-| `command` | string | ❌ | 执行的 shell 命令（无动态传参的固定字符串） |
+| `command` | string | ❌ | 执行的 shell 命令（支持通过 `{{param_name}}` 引用动态参数） |
 | `cwd` | string | ❌ | 工作目录，缺省继承 `app.dir` |
 | `shell` | boolean | ❌ | 是否经 shell 执行（默认 `true`） |
 | `outputFormat` | string | ❌ | 输出渲染格式：`text`（默认文本/ANSI）、`json`（JSON 语法树）、`markdown`（Markdown 与 Mermaid 图表） |
+| `params` | Param[] | ❌ | 动态参数声明列表（可选） |
+
+#### Param（动态参数定义）
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | string | ✅ | 变量名（`a-zA-Z0-9_`），在 command 中通过 `{{name}}` 引用，同时注入环境变量 `PARAM_<NAME>` |
+| `label` | string | ❌ | UI 表单展示名称 |
+| `type` | string | ❌ | 控件类型：`string` (单行文本), `text` (多行文本), `number` (数字), `select` (下拉单选), `boolean` (开关) |
+| `required` | boolean | ❌ | 是否必填（默认 `false`） |
+| `default` | any | ❌ | 默认值 |
+| `placeholder` | string | ❌ | 输入框占位提示文案 |
+| `options` | array | ❌ | 候选项列表（仅 `type: select` 有效，如 `["dev", "uat"]`） |
 
 ### 4.1 type 选择规则与 pm2 托管 (managed) 铁律
 
@@ -191,11 +265,10 @@ flowchart LR
 
 > 注意：**不要**把一次性命令设为 `managed`（pm2 会把正常退出当作崩溃而反复拉起）。
 
-### 4.2 命令静态性与零交互铁律
+### 4.2 动态参数传参与零交互铁律
 
-1. **固定命令字符串**：App-Deck 按钮命令是点击即刻执行的固定字符串，**不支持运行时 UI 弹窗输入参数**；
-2. **严禁动态占位符**：**严禁在命令中写入 `$1`、`$2`、`<parameter>`、`[branch_name]` 等未绑定的占位符**；
-3. **零交互式提示 (Non-Interactive)**：命令执行过程中不能要求终端交互输入（如 `read -p`、交互式 `sudo` 密码输入、`npm init` 问答等），需配置 `-y`、`--non-interactive` 或以免密方式执行。
+1. **动态参数插值**：声明 `params` 后，执行命令时可通过 `POST .../run` Body 携带 `{ "params": { "query": "hello" } }`，底层自动完成 `{{query}}` 模板替换与 `PARAM_QUERY` 环境变量注入；
+2. **零交互式提示 (Non-Interactive)**：命令执行过程中不能要求终端交互输入（如 `read -p`、交互式 `sudo` 密码输入、`npm init` 问答等），需配置 `-y`、`--non-interactive` 或以免密方式执行。
 
 ### 4.3 按钮命令支持的 4 种脚本形态
 

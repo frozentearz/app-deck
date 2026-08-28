@@ -23,7 +23,12 @@ async function makeApi(t, { pm2Path, selfExit, openTerminal } = {}) {
   const base = `http://127.0.0.1:${port}`;
   const api = {
     base,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => {
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+      return new Promise((resolve) => server.close(resolve));
+    },
     fetch: (path, options) => fetch(base + path, options),
   };
   t.after(() => api.close());
@@ -608,16 +613,7 @@ test('GET /api/agent-guide returns agent guide document', async (t) => {
   const res = await api.fetch('/api/agent-guide');
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.ok(body.content.includes('# AI 接入指南与 API 文档'));
-  assert.ok(body.content.includes('outputFormat'));
-});
-
-test('GET /api/aiusage backward-compatible alias returns agent guide document', async (t) => {
-  const api = await makeApi(t);
-  const res = await api.fetch('/api/aiusage');
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.ok(body.content.includes('# AI 接入指南与 API 文档'));
+  assert.ok(body.content.includes('# AI 接入指南'));
   assert.ok(body.content.includes('outputFormat'));
 });
 
@@ -720,5 +716,107 @@ test('Store.init automatically carries over legacy apps and history without outp
   assert.equal(history[0].outputFormat, 'text');
 });
 
+test('PUT button supports params schema validation', async (t) => {
+  const api = await makeApi(t);
+  await api.fetch('/api/apps/blog', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(SAMPLE_APP),
+  });
 
+  // Valid params
+  const resOk = await api.fetch('/api/apps/blog/buttons/param-btn', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: '动态搜索',
+      type: 'exec',
+      command: 'echo "q={{query}}, top={{top_k}}"',
+      params: [
+        { name: 'query', label: '关键词', type: 'string', required: true, default: '' },
+        { name: 'top_k', label: '条数', type: 'number', required: false, default: 5 }
+      ]
+    }),
+  });
+  assert.equal(resOk.status, 200);
+  const created = await resOk.json();
+  assert.equal(created.params.length, 2);
+  assert.equal(created.params[0].name, 'query');
+  assert.equal(created.params[1].default, 5);
 
+  // Invalid param name rejected
+  const resBadName = await api.fetch('/api/apps/blog/buttons/bad-param-name', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: 'bad',
+      type: 'exec',
+      command: 'echo 1',
+      params: [{ name: 'invalid-name!', label: 'bad' }]
+    }),
+  });
+  assert.equal(resBadName.status, 400);
+
+  // Invalid param type rejected
+  const resBadType = await api.fetch('/api/apps/blog/buttons/bad-param-type', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: 'bad',
+      type: 'exec',
+      command: 'echo 1',
+      params: [{ name: 'val', label: 'bad', type: 'unknown_type' }]
+    }),
+  });
+  assert.equal(resBadType.status, 400);
+});
+
+test('POST run with params executes template substitution, injects env and persists params snapshot', async (t) => {
+  const api = await makeApi(t);
+  await api.fetch('/api/apps/blog', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...SAMPLE_APP, dir: tmpdir() }),
+  });
+  await api.fetch('/api/apps/blog/buttons/search', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: '搜索',
+      type: 'exec',
+      command: 'echo "OUTPUT: Q={{query}} ENV_Q=$PARAM_QUERY LIMIT={{limit}}"',
+      params: [
+        { name: 'query', label: '关键词', type: 'string', required: true },
+        { name: 'limit', label: '数量', type: 'number', required: false, default: 10 }
+      ]
+    }),
+  });
+
+  // Missing required param -> 400
+  const resMissing = await api.fetch('/api/apps/blog/buttons/search/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ params: {} }),
+  });
+  assert.equal(resMissing.status, 400);
+
+  // Valid params execution
+  const resRun = await api.fetch('/api/apps/blog/buttons/search/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ params: { query: 'test_keyword' } }),
+  });
+  assert.equal(resRun.status, 202);
+
+  await new Promise((r) => setTimeout(r, 250));
+
+  const logsRes = await api.fetch('/api/apps/blog/buttons/search/logs');
+  const logs = await logsRes.json();
+  assert.ok(logs.length > 0);
+  const entry = logs[0];
+  assert.equal(entry.params?.query, 'test_keyword');
+  assert.equal(entry.params?.limit, 10);
+  assert.ok(entry.output.includes('OUTPUT: Q=test_keyword'));
+  assert.ok(entry.output.includes('ENV_Q=test_keyword'));
+  assert.ok(entry.output.includes('LIMIT=10'));
+});

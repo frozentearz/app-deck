@@ -20,10 +20,11 @@ export function decodeBuffer(buffer) {
 }
 
 export class Executor {
-  constructor({ command, cwd, shell = true }) {
+  constructor({ command, cwd, shell = true, env = {} }) {
     this.command = command;
     this.cwd = cwd;
     this.shell = shell;
+    this.env = env;
     this.listeners = {};
     this.child = null;
     this.output = '';
@@ -59,6 +60,7 @@ export class Executor {
         PYTHONIOENCODING: 'utf-8',
         LANG: 'zh_CN.UTF-8',
         LC_ALL: 'zh_CN.UTF-8',
+        ...this.env,
       },
     };
     if (process.platform !== 'win32') {

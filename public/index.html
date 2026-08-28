@@ -185,6 +185,7 @@
       <div class="dock-meta-title">
         <span class="dock-session-title" id="dockSessionTitle"></span>
         <span class="dock-format-badge" id="dockFormatBadge"></span>
+        <div class="dock-params-chips" id="dockParamsChips"></div>
       </div>
 
       <div class="dock-controls">
@@ -251,6 +252,38 @@
         <button class="ghost-btn" id="confirmModalCancelBtn">取消</button>
         <button class="danger-btn" id="confirmModalConfirmBtn">确认</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 参数化执行弹窗 (Parameterized Run Modal) -->
+  <div id="paramModal" class="confirm-modal-overlay hidden" aria-hidden="true">
+    <div class="confirm-modal-box param-modal-box">
+      <div class="param-modal-head">
+        <div class="param-modal-icon-wrap">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </div>
+        <div class="param-modal-titles">
+          <h3 class="param-modal-title" id="paramModalTitle" data-i18n="paramModalTitle">执行参数配置</h3>
+          <p class="param-modal-desc" id="paramModalDesc" data-i18n="paramModalDesc">配置运行参数并按 Enter 立即执行</p>
+        </div>
+        <button class="param-modal-close" id="paramModalCloseBtn" title="关闭 (Esc)">×</button>
+      </div>
+      <form id="paramModalForm" class="param-modal-form" onsubmit="return false;">
+        <div id="paramModalFields" class="param-modal-fields"></div>
+        <div class="param-modal-actions">
+          <button type="button" class="ghost-btn" id="paramModalResetBtn" data-i18n="resetDefaults">重置默认值</button>
+          <div class="param-modal-actions-right">
+            <button type="button" class="ghost-btn" id="paramModalCancelBtn" data-i18n="cancel">取消</button>
+            <button type="submit" class="primary-btn" id="paramModalRunBtn">
+              <span data-i18n="run">执行</span>
+              <kbd class="shortcut-kbd" style="margin-left: 6px; font-size: 10px; padding: 2px 5px; opacity: 0.85;">↵ Enter</kbd>
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 
