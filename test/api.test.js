@@ -526,6 +526,20 @@ test('POST /api/system/startup returns manual sudo command', async (t) => {
   assert.match(body.manual, /^sudo /);
 });
 
+test('GET /api/system/mcp-config returns dynamic mcp server configuration', async (t) => {
+  const api = await makeApi(t);
+  const res = await api.fetch('/api/system/mcp-config');
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(data.mcpPath);
+  assert.ok(data.mcpPath.endsWith('src/mcp.js'));
+  assert.ok(data.stdioConfig.mcpServers['app-deck']);
+  assert.equal(data.stdioConfig.mcpServers['app-deck'].command, 'node');
+  assert.equal(data.stdioConfig.mcpServers['app-deck'].args[0], data.mcpPath);
+  assert.ok(data.sseConfig.mcpServers['app-deck']);
+  assert.match(data.sseConfig.mcpServers['app-deck'].url, /\/sse$/);
+});
+
 test('POST /api/apps/:id/open-terminal opens terminal in app dir', async (t) => {
   const api = await makeApi(t);
   await api.fetch('/api/apps/blog', {
@@ -757,6 +771,28 @@ test('PUT button supports params schema validation', async (t) => {
   });
   assert.equal(resBadName.status, 400);
 
+  // file, directory, secret types accepted
+  const resNewTypes = await api.fetch('/api/apps/blog/buttons/new-types-btn', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: '多媒体参数',
+      type: 'exec',
+      command: 'echo "file={{inputFile}}, token={{token}}"',
+      params: [
+        { name: 'inputFile', label: '待处理文件', type: 'file', required: true },
+        { name: 'outDir', label: '输出目录', type: 'directory', required: false, default: '/tmp' },
+        { name: 'token', label: '密钥', type: 'secret', required: false, default: 'secret123' },
+      ]
+    }),
+  });
+  assert.equal(resNewTypes.status, 200);
+  const newTypesData = await resNewTypes.json();
+  assert.equal(newTypesData.params.length, 3);
+  assert.equal(newTypesData.params[0].type, 'file');
+  assert.equal(newTypesData.params[1].type, 'directory');
+  assert.equal(newTypesData.params[2].type, 'secret');
+
   // Invalid param type rejected
   const resBadType = await api.fetch('/api/apps/blog/buttons/bad-param-type', {
     method: 'PUT',
@@ -769,6 +805,28 @@ test('PUT button supports params schema validation', async (t) => {
     }),
   });
   assert.equal(resBadType.status, 400);
+});
+
+test('GET /api/media streams local file with correct MIME type and handles errors', async (t) => {
+  const { writeFile } = await import('node:fs/promises');
+  const api = await makeApi(t);
+  const tempImg = join(tmpdir(), `test-img-${Date.now()}.png`);
+  await writeFile(tempImg, Buffer.from([0x89, 0x50, 0x4e, 0x47])); // PNG magic header
+
+  // 1. Valid file request
+  const res = await api.fetch(`/api/media?path=${encodeURIComponent(tempImg)}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  const buf = await res.arrayBuffer();
+  assert.equal(buf.byteLength, 4);
+
+  // 2. Missing path param -> 400
+  const resMissing = await api.fetch('/api/media');
+  assert.equal(resMissing.status, 400);
+
+  // 3. Non-existent file -> 404
+  const res404 = await api.fetch(`/api/media?path=${encodeURIComponent(join(tmpdir(), 'non-existent-file-12345.mp4'))}`);
+  assert.equal(res404.status, 404);
 });
 
 test('POST run with params executes template substitution, injects env and persists params snapshot', async (t) => {

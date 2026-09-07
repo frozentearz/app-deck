@@ -76,7 +76,7 @@ async function setupMcpTest(t) {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  return { client, store, baseUrl };
+  return { client, store, baseUrl, mcpServer };
 }
 
 test('MCP Server lists all 5 tools', async (t) => {
@@ -318,12 +318,18 @@ test('MCP Server works in standalone offline mode without HTTP server', async (t
   assert.equal(statusData.online, null);
 });
 
-test('MCP Server provides appdeck://apps and appdeck://apps/{appId} resources', async (t) => {
-  const { client } = await setupMcpTest(t);
+test('MCP Server provides appdeck://apps, appdeck://apps/{appId} and appdeck://guide resources with instructions', async (t) => {
+  const { client, mcpServer } = await setupMcpTest(t);
+
+  // 0. Verify server instructions
+  assert.ok(mcpServer.server._instructions);
+  assert.match(mcpServer.server._instructions, /App-Deck is a lightweight local application dashboard/);
+  assert.match(mcpServer.server._instructions, /Mermaid v11/);
 
   // 1. List static resources
   const { resources } = await client.listResources();
   assert.ok(resources.some((r) => r.uri === 'appdeck://apps'));
+  assert.ok(resources.some((r) => r.uri === 'appdeck://guide'));
 
   // 2. List resource templates
   const { resourceTemplates } = await client.listResourceTemplates();
@@ -344,7 +350,14 @@ test('MCP Server provides appdeck://apps and appdeck://apps/{appId} resources', 
   assert.equal(singleApp.id, 'mcp-demo');
   assert.equal(singleApp.buttons[0].id, 'echo-btn');
 
-  // 5. Read non-existent app throws
+  // 5. Read appdeck://guide
+  const guideRes = await client.readResource({ uri: 'appdeck://guide' });
+  assert.equal(guideRes.contents[0].uri, 'appdeck://guide');
+  assert.equal(guideRes.contents[0].mimeType, 'text/markdown');
+  assert.match(guideRes.contents[0].text, /Multi-Format I\/O/);
+  assert.match(guideRes.contents[0].text, /outputFormat/);
+
+  // 6. Read non-existent app throws
   await assert.rejects(
     () => client.readResource({ uri: 'appdeck://apps/non-existent' }),
     /not found/i

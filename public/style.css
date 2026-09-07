@@ -2231,6 +2231,55 @@ body.dock-open .container {
   overflow-x: auto;
 }
 
+.mermaid-fallback-box {
+  background: var(--bg-subtle, #0d1117);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md, 8px);
+  overflow: hidden;
+  margin: 10px 0;
+  text-align: left;
+  width: 100%;
+}
+
+.mermaid-fallback-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.mermaid-fallback-badge {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.mermaid-fallback-hint {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mermaid-fallback-code {
+  margin: 0;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: transparent;
+  overflow-x: auto;
+}
+
 /* ==========================================================================
    Master-Detail Workspace Dock (Bottom Split Panel)
    ========================================================================== */
@@ -3094,6 +3143,38 @@ body.dock-open .container {
   cursor: pointer;
 }
 
+.param-field-file-wrap,
+.param-field-secret-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.param-field-file-wrap.drag-over .param-field-input {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.1));
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.param-field-secret-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  font-size: 13px;
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+.param-field-secret-toggle:hover {
+  opacity: 1;
+}
+
 .param-modal-actions {
   display: flex;
   justify-content: space-between;
@@ -3240,5 +3321,159 @@ body.dock-open .container {
   color: var(--accent);
   font-weight: 500;
   margin-right: 2px;
+}
+
+/* ==========================================================================
+   AI Integration Modal (#aiModal)
+   ========================================================================== */
+
+.ai-modal-box {
+  max-width: 620px;
+  width: 92vw;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ai-modal-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ai-modal-section {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md, 8px);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-modal-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-modal-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ai-modal-badge {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  text-transform: uppercase;
+}
+
+.ai-modal-badge.mcp-badge {
+  background: rgba(168, 85, 247, 0.15);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.3);
+}
+
+.ai-modal-badge.doc-badge {
+  background: rgba(59, 130, 246, 0.15);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+
+.ai-modal-tabs {
+  display: flex;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.ai-tab-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ai-tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.ai-tab-btn.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+.ai-modal-code-wrap {
+  position: relative;
+  background: var(--bg-subtle, #0d1117);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.ai-modal-code {
+  margin: 0;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ai-modal-section-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.ai-modal-tip {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ai-modal-tip code {
+  font-family: var(--font-mono);
+  background: var(--surface);
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+}
+
+.ai-modal-doc-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
+  line-height: 1.4;
+}
+
+.ai-copy-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 12px;
+  flex-shrink: 0;
 }
 

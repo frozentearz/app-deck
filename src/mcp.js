@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -9,11 +11,23 @@ import { Executor } from './executor.js';
 import { Pm2 } from './pm2.js';
 import { probeTcp, pm2Name, resolveParamsAndCommand } from './index.js';
 
+const projectRoot = fileURLToPath(new URL('..', import.meta.url));
+
 export function createMcpServer({ store, baseUrl, pm2Path } = {}) {
-  const server = new McpServer({
-    name: 'app-deck',
-    version: '0.1.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'app-deck',
+      version: '0.1.0',
+    },
+    {
+      instructions: `App-Deck is a lightweight local application dashboard and automation execution engine for developers.
+It manages local web servers, background daemons (pm2/node/python), and automation scripts.
+- Use resource "appdeck://apps" or tool "list_apps" to discover registered applications, ports, live statuses, and buttons.
+- Use tool "run_button" to execute any application button (supports one-click executions and dynamic parameters).
+- Use tool "get_app_logs" and "get_app_status" to inspect button execution history, exit codes, and probe TCP ports.
+- Supports rich multi-format I/O: typed inputs (strings, numbers, files, secrets) and expressive outputs (Markdown with Mermaid v11 architecture & topology diagrams, local media streaming, JSON syntax tree, and ANSI terminal logs).`,
+    }
+  );
 
   const getBaseUrl = () => baseUrl || process.env.APP_DECK_URL || 'http://127.0.0.1:6969';
   const pm2 = new Pm2({ pm2Path });
@@ -113,6 +127,39 @@ export function createMcpServer({ store, baseUrl, pm2Path } = {}) {
             uri: uri.href,
             mimeType: 'application/json',
             text: JSON.stringify(app, null, 2),
+          },
+        ],
+      };
+    }
+  );
+
+  // Resource 3: appdeck://guide
+  server.resource(
+    'agent-guide',
+    'appdeck://guide',
+    {
+      name: 'App-Deck Agent Guide and Specifications',
+      description: 'Comprehensive specifications on parameter schemas (strings, files, secrets, numbers), Mermaid diagrams, and media streaming.',
+      mimeType: 'text/markdown',
+    },
+    async (uri) => {
+      let guideContent = '';
+      const httpRes = await fetchHttp('/api/agent-guide');
+      if (httpRes.ok && httpRes.data && httpRes.data.content) {
+        guideContent = httpRes.data.content;
+      } else {
+        try {
+          guideContent = await readFile(join(projectRoot, 'docs', 'AGENT_GUIDE.md'), 'utf8');
+        } catch {
+          guideContent = '# App-Deck Guide\n\nRefer to repository documentation.';
+        }
+      }
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'text/markdown',
+            text: guideContent,
           },
         ],
       };

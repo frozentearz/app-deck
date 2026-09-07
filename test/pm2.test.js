@@ -54,7 +54,7 @@ echo '[{"name":"dup","pm2_env":{"status":"stopped","pm_id":0,"restart_time":1}},
 test('startup returns manual sudo command from text output', async () => {
   const { script } = await fakePm2(`#!/bin/sh
 echo "[PM2] Init System found: launchd"
-echo "sudo env PATH=\\$PATH:/opt/homebrew/bin pm2 startup launchd -u frazier --hp /Users/frazier"
+echo "sudo env PATH=\\$PATH:/opt/homebrew/bin pm2 startup launchd -u testuser --hp /tmp/home"
 `);
   const pm2 = new Pm2({ pm2Path: script });
   const res = await pm2.startup();
@@ -97,11 +97,11 @@ echo "sudo env PATH=\\$PATH pm2 unstartup systemd -u root --hp /root"
 test('startupStatus detects launchd plist on macOS (no side effects)', async () => {
   const home = await mkdtemp(join(tmpdir(), 'appdeck-home-'));
   const pm2 = new Pm2({ pm2Path: join(tmpdir(), 'no-pm2') });
-  assert.equal(pm2.startupStatus({ home, user: 'frazier', platform: 'darwin' }), false);
+  assert.equal(pm2.startupStatus({ home, user: 'testuser', platform: 'darwin' }), false);
   const agentsDir = join(home, 'Library', 'LaunchAgents');
   await mkdir(agentsDir, { recursive: true });
-  await writeFile(join(agentsDir, 'pm2.frazier.plist'), '<plist/>');
-  assert.equal(pm2.startupStatus({ home, user: 'frazier', platform: 'darwin' }), true);
+  await writeFile(join(agentsDir, 'pm2.testuser.plist'), '<plist/>');
+  assert.equal(pm2.startupStatus({ home, user: 'testuser', platform: 'darwin' }), true);
 });
 
 test('start passes env variables to spawn', async () => {

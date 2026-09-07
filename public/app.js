@@ -1608,6 +1608,55 @@ function openParamModal(app, button) {
         });
         if (idx === 0) setTimeout(() => sel.focus(), 50);
         group.appendChild(sel);
+      } else if (p.type === 'secret') {
+        const wrap = document.createElement('div');
+        wrap.className = 'param-field-secret-wrap';
+        const inp = document.createElement('input');
+        inp.type = 'password';
+        inp.className = 'param-field-input';
+        inp.name = p.name;
+        inp.placeholder = p.placeholder || '••••••••';
+        inp.value = currentVal ?? '';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'param-field-secret-toggle';
+        toggleBtn.innerHTML = '👁️';
+        toggleBtn.title = '显示/隐藏密码';
+        toggleBtn.addEventListener('click', () => {
+          inp.type = inp.type === 'password' ? 'text' : 'password';
+        });
+        wrap.append(inp, toggleBtn);
+        if (idx === 0) setTimeout(() => inp.focus(), 50);
+        group.appendChild(wrap);
+      } else if (p.type === 'file' || p.type === 'directory') {
+        const wrap = document.createElement('div');
+        wrap.className = 'param-field-file-wrap';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'param-field-input';
+        inp.name = p.name;
+        inp.placeholder = p.placeholder || (p.type === 'directory' ? '输入目录路径或拖拽文件夹至此...' : '输入文件路径或拖拽文件至此...');
+        inp.value = currentVal ?? '';
+
+        wrap.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          wrap.classList.add('drag-over');
+        });
+        wrap.addEventListener('dragleave', () => {
+          wrap.classList.remove('drag-over');
+        });
+        wrap.addEventListener('drop', (e) => {
+          e.preventDefault();
+          wrap.classList.remove('drag-over');
+          if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            const f = e.dataTransfer.files[0];
+            inp.value = f.path || f.name;
+          }
+        });
+
+        wrap.appendChild(inp);
+        if (idx === 0) setTimeout(() => inp.focus(), 50);
+        group.appendChild(wrap);
       } else {
         const inp = document.createElement('input');
         inp.type = p.type === 'number' ? 'number' : 'text';
@@ -2633,15 +2682,91 @@ $('#langBtn').addEventListener('click', () => {
 });
 $('#langBtn').textContent = t('langName');
 
-// Copy AI Agent Guide
-$('#copyAiUsageBtn').addEventListener('click', async () => {
-  try {
-    const res = await api('/api/agent-guide');
-    await copyText(res.content, t('aiUsageCopied'));
-  } catch (err) {
-    toast(t('requestFailed') + err.message, { error: true });
+// AI Integration Modal
+let mcpConfigCache = null;
+let currentMcpTab = 'stdio';
+
+async function openAiModal() {
+  const modal = $('#aiModal');
+  const codeBlock = $('#aiMcpCodeBlock');
+  const tipEl = $('#aiMcpTip');
+  const tabStdio = $('#aiTabStdio');
+  const tabSse = $('#aiTabSse');
+  const copyMcpBtn = $('#aiCopyMcpBtn');
+  const copyDocBtn = $('#aiCopyDocBtn');
+  const closeBtn = $('#aiModalCloseBtn');
+
+  modal.classList.remove('hidden');
+  modal.setAttribute('aria-hidden', 'false');
+
+  function renderMcpCode() {
+    if (!mcpConfigCache) {
+      codeBlock.textContent = '// 加载中...';
+      return;
+    }
+    const config = currentMcpTab === 'stdio' ? mcpConfigCache.stdioConfig : mcpConfigCache.sseConfig;
+    codeBlock.textContent = JSON.stringify(config, null, 2);
+    if (tipEl) {
+      tipEl.innerHTML = currentMcpTab === 'stdio'
+        ? (currentLang === 'zh'
+          ? '直接贴入 <code>claude_desktop_config.json</code> 或 <code>.cursor/mcp.json</code> 即可。'
+          : 'Paste directly into <code>claude_desktop_config.json</code> or <code>.cursor/mcp.json</code>.')
+        : (currentLang === 'zh'
+          ? '适用于远程 Agent 或 Web 客户端直连 SSE 端点。'
+          : 'Suitable for remote Agents or Web clients connecting to SSE endpoint.');
+    }
   }
-});
+
+  tabStdio.onclick = () => {
+    currentMcpTab = 'stdio';
+    tabStdio.classList.add('active');
+    tabSse.classList.remove('active');
+    renderMcpCode();
+  };
+
+  tabSse.onclick = () => {
+    currentMcpTab = 'sse';
+    tabSse.classList.add('active');
+    tabStdio.classList.remove('active');
+    renderMcpCode();
+  };
+
+  copyMcpBtn.onclick = async () => {
+    if (!mcpConfigCache) return;
+    const config = currentMcpTab === 'stdio' ? mcpConfigCache.stdioConfig : mcpConfigCache.sseConfig;
+    await copyText(JSON.stringify(config, null, 2), t('mcpConfigCopied'));
+  };
+
+  copyDocBtn.onclick = async () => {
+    try {
+      const res = await api('/api/agent-guide');
+      await copyText(res.content, t('aiUsageCopied'));
+    } catch (err) {
+      toast(t('requestFailed') + err.message, { error: true });
+    }
+  };
+
+  function closeModal() {
+    modal.classList.add('hidden');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  closeBtn.onclick = closeModal;
+  modal.onclick = (e) => {
+    if (e.target === modal) closeModal();
+  };
+
+  if (!mcpConfigCache) {
+    try {
+      mcpConfigCache = await api('/api/system/mcp-config');
+    } catch (err) {
+      console.error('Failed to load MCP config:', err);
+    }
+  }
+  renderMcpCode();
+}
+
+$('#copyAiUsageBtn').addEventListener('click', openAiModal);
 
 // App Add Action
 $('#addAppBtn').addEventListener('click', () => openAppForm());
@@ -2653,6 +2778,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeDrawer();
     $('#enginePopover').classList.add('hidden');
+    $('#aiModal').classList.add('hidden');
+    $('#aiModal').setAttribute('aria-hidden', 'true');
     if (document.activeElement === searchInput) {
       searchInput.blur();
     }

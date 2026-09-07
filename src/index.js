@@ -1,8 +1,9 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { createReadStream } from 'node:fs';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,7 @@ const DEFAULT_DATA_DIR = join(homedir(), '.app-deck');
 const APP_ID_RE = /^[a-z0-9-]+$/;
 const BUTTON_TYPES = ['managed', 'exec'];
 const BUTTON_OUTPUT_FORMATS = ['text', 'json', 'markdown'];
-const PARAM_TYPES = ['string', 'text', 'number', 'select', 'boolean'];
+const PARAM_TYPES = ['string', 'text', 'number', 'select', 'boolean', 'file', 'directory', 'secret'];
 const PARAM_NAME_RE = /^[a-zA-Z0-9_]+$/;
 
 const MIME = {
@@ -29,6 +30,22 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json',
   '.ico': 'image/x-icon',
+};
+
+const MEDIA_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf',
 };
 
 function send(res, status, body) {
@@ -275,7 +292,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
         return;
       }
       if (pathname.startsWith('/api/')) {
-        await route(parts, req, res);
+        await route(parts, req, res, url);
       } else {
         await serveStatic(url, res);
       }
@@ -287,10 +304,11 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     }
   });
 
-  async function route(parts, req, res) {
+  async function route(parts, req, res, url) {
     const [prefix, resource, appId, subResource, buttonId, action] = parts;
     if (prefix !== 'api') return notFound(res);
     if (resource === 'health' && parts.length === 2) return handleHealth(res);
+    if (resource === 'media' && parts.length === 2) return handleMedia(req, res, url);
     if (resource === 'system' && parts.length === 3) return handleSystem(appId, req, res);
     if (resource === 'export' && parts.length === 2) return send(res, 200, { apps: store.listApps() });
     if (resource === 'import' && parts.length === 2) return handleImport(req, res);
@@ -321,6 +339,28 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
 
   function handleHealth(res) {
     send(res, 200, { status: 'ok' });
+  }
+
+  async function handleMedia(req, res, url) {
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    const filePath = url.searchParams.get('path');
+    if (!filePath) return badRequest(res, 'path parameter is required');
+    const resolved = normalize(filePath);
+    try {
+      const stats = await stat(resolved);
+      if (!stats.isFile()) return notFound(res);
+      const ext = extname(resolved).toLowerCase();
+      const type = MEDIA_MIME[ext] || 'application/octet-stream';
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Length': stats.size,
+        'Cache-Control': 'no-cache',
+      });
+      const stream = createReadStream(resolved);
+      stream.pipe(res);
+    } catch {
+      notFound(res);
+    }
   }
 
   async function handleAgentGuide(res) {
@@ -401,6 +441,31 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
       } finally {
         startupPending = false;
       }
+    } else if (action === 'mcp-config') {
+      const mcpPath = join(projectRoot, 'src', 'mcp.js');
+      const host = req.headers.host || `127.0.0.1:${DEFAULT_PORT}`;
+      const protocol = req.socket && req.socket.encrypted ? 'https' : 'http';
+      const sseUrl = `${protocol}://${host}/sse`;
+      send(res, 200, {
+        mcpPath,
+        nodePath: process.execPath,
+        sseUrl,
+        stdioConfig: {
+          mcpServers: {
+            'app-deck': {
+              command: 'node',
+              args: [mcpPath],
+            },
+          },
+        },
+        sseConfig: {
+          mcpServers: {
+            'app-deck': {
+              url: sseUrl,
+            },
+          },
+        },
+      });
     } else {
       notFound(res);
     }

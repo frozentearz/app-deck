@@ -22,9 +22,9 @@
 - **服务探活**：真实 TCP 连接实时探活，端口通畅即亮起翡翠绿呼吸灯，在线/离线一目了然。
 - **支持网页实时修改按钮的脚本**：在网页端随时点击编辑修改按钮的执行脚本（例如将 `tail -1 logs/catalina.log` 秒级调整为 `tail -10 logs/catalina.log`），保存即时持久化生效，无需重启服务或改配置文件。
 - **项目置顶**：常用项目一键置顶（Pinned），多项目置顶按时间智能排序。
-- **按钮级多模态渲染**：支持按钮声明 `outputFormat`，Dock 自动呈现 **JSON 折叠语法树**、**Markdown 图文** 与 **Mermaid 高清架构图**。
-- **轻量参数化按钮 (Param Schema)**：支持按钮定义动态参数规格（文本/数值/选择/布尔），交互弹窗安全输入，双轨支持 `{{key}}` 命令模板安全插值与 `PARAM_<KEY>` 环境变量自动注入。
-- **内置原生 MCP Server (Model Context Protocol)**：自带标准 MCP 服务，支持 stdio 与 HTTP/SSE 双通道，无缝接入 Claude Desktop、Cursor、Antigravity、OpenCode 等 AI Agent，支持资源秒级预热（`appdeck://apps`）。
+- **按钮级多模态渲染**：支持按钮声明 `outputFormat`，Dock 自动呈现 **JSON 折叠语法树**、**Markdown 图文** 与 **内置离线 Mermaid v11 高清架构图（支持流程图与 architecture-beta 系统大盘）**。
+- **多形态参数化按钮 (Typed Params)**：支持按钮定义动态参数（文件拖拽解析、密码掩码、数字校验、开关），双轨支持 `{{key}}` 命令模板安全插值与 `PARAM_<KEY>` 环境变量自动注入。
+- **内置原生 MCP Server (Model Context Protocol)**：自带标准 MCP 服务，支持 stdio 与 HTTP/SSE 双通道，无缝接入 Claude Desktop、Cursor、Antigravity、OpenCode 等 AI Agent，支持资源秒级预热（`appdeck://apps`、`appdeck://guide`）。
 - **AI 自动化接入与跨 Agent 运维**：人类与 AI 共享一套项目运维资产，换用任何新 Agent 均可一键接管，杜绝脚本散落。
 
 ---
@@ -34,11 +34,11 @@
 | 特性 | 说明 |
 |---|---|
 | **原生 MCP Server 支持** | 内置标准 Model Context Protocol，支持 Claude/Cursor 一键挂载 5 大 Tools 与 Resources 资源预热 |
-| **轻量参数化表单** | 按钮声明 `params` Schema，弹窗安全输入，支持模板替换与 `PARAM_*` 环境变量注入 |
+| **多形态参数化表单** | 按钮声明 `params` Schema，支持文件拖拽路径提取、密码掩码、模板替换与 `PARAM_*` 环境变量注入 |
 | **项目台账** | 项目分组与按钮卡片，一屏流直观布局，无繁琐层级 |
 | **项目置顶** | 卡片一键置顶/取消置顶，最新置顶自动排在最前 |
 | **一键本地终端** | 卡片一键唤醒本地终端（Terminal / Windows Terminal / Linux）并自动 `cd` 进入项目目录 |
-| **按钮级多模态输出** | 按钮声明 `outputFormat`，Dock 自动精准直显（📄 文本 / {} JSON 树 / 📋 Markdown 与 **Mermaid 架构图**） |
+| **多模态与 Mermaid v11 架构图** | 按钮声明 `outputFormat`，Dock 自动精准直显（📄 文本 / {} JSON 树 / 📋 Markdown 与 **内置离线 Mermaid v11 拓扑与架构大盘**） |
 | **工作区 Master-Detail 底部 Dock** | 底部沉浸式工作区，左栏执行流水与实时参数展示，右栏多模态输出实时渲染、一键复制与 Grep 过滤 |
 | **跨 Agent 运维中枢** | 集中收敛管理各项目常用运维命令，杜绝不同 Agent 把脚本乱写在各目录 |
 | **F/Esc 极速键盘流** | 支持按 **`F`** 唤醒/切换全屏、按 **`Esc`** 还原/收起 Dock，右上角对称配备 `<kbd>F</kbd>` 与 `<kbd>Esc</kbd>` 实体热键指引 |

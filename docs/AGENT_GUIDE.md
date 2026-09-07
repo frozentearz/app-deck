@@ -47,12 +47,14 @@ App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE �
 ### 0.1 客户端一键配置
 
 #### Claude Desktop / Cursor / Windsurf (`claude_desktop_config.json` 或 `.cursor/mcp.json`)
+> 💡 提示：在 WebUI 顶栏点击「AI 接入」即可一键复制当前宿主机 100% 真实的免修改配置。
+
 ```json
 {
   "mcpServers": {
     "app-deck": {
       "command": "node",
-      "args": ["/Users/frazier/Project/Personal/app-deck/src/mcp.js"],
+      "args": ["/path/to/app-deck/src/mcp.js"],
       "env": {
         "APP_DECK_URL": "http://127.0.0.1:6969"
       }
@@ -81,6 +83,7 @@ App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE �
 |:---|:---|:---|
 | `appdeck://apps` | 全量项目台账 | 提供所有已登记项目的完整配置、端口、在线状态及全部按钮与参数 Schema，支持开局秒级预热 |
 | `appdeck://apps/{appId}` | 单项目配置详情 | 提供指定项目的专属按钮与参数 Schema（如 `appdeck://apps/tomcat`） |
+| `appdeck://guide` | AI 规范与接入指南 | 提供完整参数规格（file/secret/number等）、Mermaid 架构图与媒体流式渲染规范 |
 
 ---
 
@@ -245,7 +248,7 @@ flowchart LR
 |---|---|---|---|
 | `name` | string | ✅ | 变量名（`a-zA-Z0-9_`），在 command 中通过 `{{name}}` 引用，同时注入环境变量 `PARAM_<NAME>` |
 | `label` | string | ❌ | UI 表单展示名称 |
-| `type` | string | ❌ | 控件类型：`string` (单行文本), `text` (多行文本), `number` (数字), `select` (下拉单选), `boolean` (开关) |
+| `type` | string | ❌ | 控件类型：`string` (单行文本), `text` (多行文本), `number` (数字), `select` (下拉单选), `boolean` (开关), `file` (文件路径/支持拖拽), `directory` (目录路径/支持拖拽), `secret` (密码/Token 掩码) |
 | `required` | boolean | ❌ | 是否必填（默认 `false`） |
 | `default` | any | ❌ | 默认值 |
 | `placeholder` | string | ❌ | 输入框占位提示文案 |
@@ -315,7 +318,7 @@ flowchart LR
 | PATCH | `/api/apps/:appId/buttons/:buttonId` | 局部更新按钮 |
 | DELETE | `/api/apps/:appId/buttons/:buttonId` | 删除按钮 |
 
-### 5.3 执行、流式与执行记录
+### 5.3 执行、流式与多媒体
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -323,6 +326,7 @@ flowchart LR
 | POST | `/api/apps/:appId/buttons/:buttonId/cancel` | 停止正在执行的命令（进程树清理） |
 | GET | `/api/apps/:appId/buttons/:buttonId/stream` | **SSE 实时流式日志推流**（`data: chunk`，结束推 `event: end`） |
 | POST | `/api/apps/:appId/open-terminal` | 一键唤醒宿主系统本地终端并自动进入项目工作目录 |
+| GET | `/api/media?path=<filePath>` | **本地多媒体安全流式代理**（供 Markdown `![预览](/api/media?path=...)` 与视频播放器直显） |
 | GET | `/api/apps/:appId/buttons/:buttonId/status` | 按钮/进程状态 |
 | GET | `/api/apps/:appId/buttons/:buttonId/logs` | 按钮执行记录（时间、退出码、输出摘要、成败） |
 | DELETE | `/api/apps/:appId/buttons/:buttonId/logs` | **清空指定按钮的所有执行记录** |
@@ -504,12 +508,48 @@ curl http://localhost:6969/api/apps/tomcat/buttons/start/logs
 
 ---
 
-## 9. 按钮输出多模态格式化规范
+## 9. 按钮多形态输入与多格式输出规范 (Multi-Format I/O)
 
-App-Deck 控制台内置了多模态渲染器，根据按钮的 `outputFormat` 属性（或内容特征）进行渲染：
+App-Deck 控制台内置了多模态执行与渲染中枢，支持丰富多样的参数输入与结果渲染形态：
+
+### 9.1 输入端多形态参数 (Typed Inputs)
+- **`string` / `text`**：基础单行与多行文本输入；
+- **`number`**：数值输入（自带数值类型校验与范围约束）；
+- **`boolean`**：开关与 Flag 勾选；
+- **`select`**：枚举选项单选下拉；
+- **`file` / `directory`**：本地文件与目录绝对路径（支持从桌面/Finder **直接拖拽文件进输入框** 自动提取填充完整路径）；
+- **`secret`**：敏感 Token / 密码（输入框显示为 `••••••••` 掩码，并配备 👁️ 明密文切换）。
+
+### 9.2 输出端多格式渲染 (Expressive Outputs)
 
 | outputFormat | 展现与渲染机制 | 推荐应用场景 | 示例命令 |
 |---|---|---|---|
 | **`text`** (默认) | 标准 stdout 文本输出。支持 ANSI 彩色控制符与 `INFO`（蓝）、`WARN`（黄）、`ERROR`（红）日志级别高亮 | 普通文本、构建日志、服务输出、系统探测 | `echo -e "[INFO] 服务启动成功"` |
 | **`json`** | 自动解析 JSON 并呈现为可交互折叠的语法树，高亮键值与类型（解析异常时平滑降级展示文本） | 接口健康探活、配置读取、统计数据提取 | `curl -s http://localhost:6969/api/health` |
-| **`markdown`** | 完整支持 Markdown 语法（标题、表格、加粗、列表）以及嵌入的 ````mermaid` 高清矢量 SVG 流程图/时序图渲染 | 系统分析报告、指标矩阵、环境快照、架构拓扑 | 包含 ````mermaid flowchart LR; A --> B; ```` |
+| **`markdown`** | 完整支持 Markdown 语法（标题、数据表格、列表）、**内置离线 Mermaid v11 矢量引擎**（支持 `flowchart` 与 `architecture-beta` 专业系统架构图）、以及通过 `/api/media?path=...` 直接预览本地生成的图片与视频播放器 | 系统大盘报告、设备拓扑、指标矩阵、图像/视频生成产物直显 | 见下方 Mermaid 架构图范式 |
+
+#### Mermaid v11 架构图标准范式（推荐 AI 在生成架构按钮时采用）：
+
+**1. 云原生与微服务架构图（`architecture-beta`）**：
+````markdown
+```mermaid
+architecture-beta
+  group cluster(cloud)[应用集群 (:6969)]
+  service core(server)[App-Deck Core] in cluster
+  service pm2(disk)[PM2 Daemon] in cluster
+  service store(database)[Local JSON Store] in cluster
+
+  core:B -- T:pm2
+  core:R -- L:store
+```
+````
+
+**2. 传统流程与数据流图（`flowchart TD`）**：
+````markdown
+```mermaid
+flowchart TD
+  Client["Web UI 前端"] -->|REST / SSE| Core["App-Deck 服务端"]
+  Core -->|进程树管理| Runner["本地脚本执行器"]
+  Core -->|状态探活| PM2["PM2 守护进程"]
+```
+````
