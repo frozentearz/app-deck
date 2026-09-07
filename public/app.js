@@ -918,45 +918,103 @@ let mermaidInstance = null;
 async function ensureMermaid() {
   if (mermaidInstance) return mermaidInstance;
   try {
-    const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs');
-    mermaidInstance = mod.default || mod;
-    mermaidInstance.initialize({ startOnLoad: false, theme: 'dark' });
+    if (window.mermaid) {
+      mermaidInstance = window.mermaid;
+    } else {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'vendor/mermaid.min.js';
+        script.onload = () => {
+          mermaidInstance = window.mermaid || window.__esbuild_esm_mermaid_nm?.mermaid;
+          resolve(mermaidInstance);
+        };
+        script.onerror = (err) => {
+          console.warn('Failed to load local vendor mermaid:', err);
+          reject(err);
+        };
+        document.head.appendChild(script);
+      });
+    }
+    if (mermaidInstance) {
+      mermaidInstance.initialize({
+        startOnLoad: false,
+        theme: 'dark',
+        suppressErrorRendering: true,
+      });
+    }
     return mermaidInstance;
   } catch (e) {
-    console.warn('Failed to load mermaid via ESM:', e);
+    console.warn('Failed to initialize local mermaid:', e);
+    return null;
+  }
+}
+
+let markedInstance = null;
+async function ensureMarked() {
+  if (markedInstance) return markedInstance;
+  if (window.marked) {
+    markedInstance = window.marked;
+    return markedInstance;
+  }
+  try {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'vendor/marked.min.js';
+      script.onload = () => {
+        markedInstance = window.marked;
+        resolve(markedInstance);
+      };
+      script.onerror = (err) => {
+        console.warn('Failed to load local vendor marked:', err);
+        reject(err);
+      };
+      document.head.appendChild(script);
+    });
+    return markedInstance;
+  } catch (e) {
+    console.warn('Failed to initialize local marked:', e);
     return null;
   }
 }
 
 async function renderMarkdown(text, container) {
   const mermaidBlocks = [];
-  let processed = text.replace(/```mermaid([\s\S]*?)```/g, (match, code) => {
+  const processedText = (text || '').replace(/```mermaid([\s\S]*?)```/g, (match, code) => {
     const id = `mermaid-${Math.random().toString(36).slice(2, 9)}`;
     mermaidBlocks.push({ id, code: code.trim() });
     return `<div class="mermaid-svg-container" id="${id}"><div class="hint">Rendering diagram...</div></div>`;
   });
 
-  // Table markdown parser
-  processed = processed.replace(/\|(.+)\|\n\|[-:| ]+\|\n((?:\|.*\|\n?)*)/g, (match, header, rows) => {
-    const headers = header.split('|').map(h => h.trim()).filter(Boolean);
-    const ths = headers.map(h => `<th>${escapeHtml(h)}</th>`).join('');
-    const trs = rows.trim().split('\n').map(row => {
-      const cols = row.split('|').map(c => c.trim()).filter(Boolean);
-      return `<tr>${cols.map(c => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`;
-    }).join('');
-    return `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
-  });
-
-  processed = processed
-    .replace(/^### (.*$)/gim, '<h3>$1</h3>')
-    .replace(/^## (.*$)/gim, '<h2>$1</h2>')
-    .replace(/^# (.*$)/gim, '<h1>$1</h1>')
-    .replace(/\*\*(.*?)\*\*/gim, '<strong>$1</strong>')
-    .replace(/```([a-z]*)([\s\S]*?)```/gim, '<pre><code>$2</code></pre>')
-    .replace(/`([^`]+)`/gim, '<code>$1</code>')
-    .replace(/\n\n/gim, '<br/><br/>');
-
-  container.innerHTML = processed;
+  const markedLib = await ensureMarked();
+  if (markedLib && typeof markedLib.parse === 'function') {
+    try {
+      markedLib.setOptions({
+        gfm: true,
+        breaks: true,
+      });
+    } catch {}
+    container.innerHTML = markedLib.parse(processedText);
+    container.querySelectorAll('a').forEach((a) => {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    });
+  } else {
+    // Fallback parser if marked is unavailable
+    let processed = processedText
+      .replace(/^###### (.*$)/gim, '<h6>$1</h6>')
+      .replace(/^##### (.*$)/gim, '<h5>$1</h5>')
+      .replace(/^#### (.*$)/gim, '<h4>$1</h4>')
+      .replace(/^### (.*$)/gim, '<h3>$1</h3>')
+      .replace(/^## (.*$)/gim, '<h2>$1</h2>')
+      .replace(/^# (.*$)/gim, '<h1>$1</h1>')
+      .replace(/^(?:---|\*\*\*|___)\s*$/gim, '<hr/>')
+      .replace(/\*\*(.*?)\*\*/gim, '<strong>$1</strong>')
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/```([a-z]*)([\s\S]*?)```/gim, '<pre><code>$2</code></pre>')
+      .replace(/`([^`]+)`/gim, '<code>$1</code>')
+      .replace(/\n\n/gim, '<br/><br/>');
+    container.innerHTML = processed;
+  }
 
   if (mermaidBlocks.length > 0) {
     const mm = await ensureMermaid();
@@ -969,7 +1027,15 @@ async function renderMarkdown(text, container) {
             const { svg } = await mm.render(cleanId, b.code);
             el.innerHTML = svg;
           } catch (err) {
-            el.innerHTML = `<pre class="log-error" style="padding: 10px; margin: 0;">Mermaid render error: ${escapeHtml(err.message)}</pre>`;
+            console.warn('Mermaid render error for block:', b.id, err);
+            el.innerHTML = `
+              <div class="mermaid-fallback-box">
+                <div class="mermaid-fallback-header">
+                  <span class="mermaid-fallback-badge">⚠️ 拓扑语法待修正</span>
+                  <span class="mermaid-fallback-hint">${escapeHtml(err.message || 'Syntax error')}</span>
+                </div>
+                <pre class="mermaid-fallback-code"><code>${escapeHtml(b.code)}</code></pre>
+              </div>`;
           }
         }
       }
@@ -990,6 +1056,7 @@ const dockState = {
 };
 
 const activeRunStreams = new Map();
+const activeLiveItems = new Map();
 
 function initDockResize() {
   const handle = $('#dockResizeHandle');
@@ -1171,7 +1238,11 @@ async function showDockForApp(appId, selectId = null) {
 
   try {
     const res = await api(`/api/apps/${encodeURIComponent(appId)}/logs`);
-    dockState.history = res.entries || [];
+    const entries = (res.entries || []).map(e => ({ ...e, appId }));
+    const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === appId);
+    const existingIds = new Set(entries.map(e => e.id));
+    const unmergedLive = activeRuns.filter(it => !existingIds.has(it.id));
+    dockState.history = [...unmergedLive, ...entries];
     if (selectId && dockState.history.some(h => h.id === selectId)) {
       dockState.selectedId = selectId;
     } else if (dockState.history.length > 0) {
@@ -1182,8 +1253,9 @@ async function showDockForApp(appId, selectId = null) {
     renderDockHistoryList();
     renderDockOutput();
   } catch (err) {
-    dockState.history = [];
-    dockState.selectedId = null;
+    const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === appId);
+    dockState.history = activeRuns;
+    dockState.selectedId = activeRuns[0]?.id || null;
     renderDockHistoryList();
     renderDockOutput();
   }
@@ -1200,6 +1272,11 @@ function renderDockHistoryList() {
   if (!container) return;
   container.innerHTML = '';
 
+  const currentAppId = dockState.appId;
+  const filtered = dockState.history.filter((h) => !h.appId || h.appId === currentAppId);
+  if (filtered.length !== dockState.history.length) {
+    dockState.history = filtered;
+  }
   const count = dockState.history.length;
   const app = state.apps.find(a => a.id === dockState.appId) || { id: dockState.appId, name: dockState.appId };
   const leftTitle = $('#dockLeftTitle');
@@ -1291,7 +1368,7 @@ function renderDockHistoryList() {
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        await api(`/api/apps/${encodeURIComponent(dockState.appId)}/logs/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        await api(`/api/apps/${encodeURIComponent(item.appId || dockState.appId)}/logs/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
         toast(t('logDeleted'));
         dockState.history = dockState.history.filter(h => h.id !== item.id);
         if (dockState.selectedId === item.id) {
@@ -1332,7 +1409,7 @@ async function renderDockOutput() {
   const format = item.outputFormat || 'text';
 
   if (titleEl) {
-    titleEl.textContent = `[${dockState.appId} :: ${item.label || item.buttonId || ''}]`;
+    titleEl.textContent = `[${item.appId || dockState.appId} :: ${item.label || item.buttonId || ''}]`;
   }
 
   if (badgeEl) {
@@ -1778,6 +1855,7 @@ function openParamModal(app, button) {
 
 async function clearCurrentAppHistory() {
   if (!dockState.appId) return;
+  const targetAppId = dockState.appId;
   const ok = await showConfirmModal({
     title: t('clearLogsTitle'),
     message: t('confirmClearLogs'),
@@ -1786,8 +1864,11 @@ async function clearCurrentAppHistory() {
   });
   if (!ok) return;
   try {
-    await api(`/api/apps/${encodeURIComponent(dockState.appId)}/logs`, { method: 'DELETE' });
+    await api(`/api/apps/${encodeURIComponent(targetAppId)}/logs`, { method: 'DELETE' });
     toast(t('logsCleared'));
+    for (const [k, v] of activeLiveItems.entries()) {
+      if (v.appId === targetAppId) activeLiveItems.delete(k);
+    }
     dockState.history = [];
     dockState.selectedId = null;
     renderDockHistoryList();
@@ -2436,14 +2517,17 @@ async function runButton(app, button, { params } = {}) {
     render();
 
     if (button.type === 'exec') {
+      const isSwitchingApp = dockState.appId !== app.id;
       dockState.appId = app.id;
       highlightActiveCard(app.id);
       toggleDock(true);
       ensureCardVisibleAboveDock(app.id);
 
+      const runKey = `${app.id}/${button.id}`;
       const liveId = 'live-' + Date.now();
       const liveItem = {
         id: liveId,
+        appId: app.id,
         buttonId: button.id,
         label: button.label,
         outputFormat: button.outputFormat || 'text',
@@ -2452,12 +2536,35 @@ async function runButton(app, button, { params } = {}) {
         output: '',
         startedAt: Date.now()
       };
-      dockState.history.unshift(liveItem);
-      dockState.selectedId = liveId;
-      renderDockHistoryList();
-      renderDockOutput();
+      activeLiveItems.set(runKey, liveItem);
 
-      const runKey = `${app.id}/${button.id}`;
+      if (isSwitchingApp) {
+        dockState.history = [liveItem];
+        dockState.selectedId = liveId;
+        renderDockHistoryList();
+        renderDockOutput();
+
+        api(`/api/apps/${encodeURIComponent(app.id)}/logs`).then((res) => {
+          if (dockState.appId !== app.id) return;
+          const entries = (res.entries || []).map(e => ({ ...e, appId: app.id }));
+          const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === app.id);
+          const existingIds = new Set(entries.map(e => e.id));
+          const unmergedLive = activeRuns.filter(it => !existingIds.has(it.id));
+          dockState.history = [...unmergedLive, ...entries];
+          if (!dockState.selectedId || !dockState.history.some(h => h.id === dockState.selectedId)) {
+            dockState.selectedId = liveId;
+          }
+          renderDockHistoryList();
+          renderDockOutput();
+        }).catch(() => {});
+      } else {
+        dockState.history = dockState.history.filter(h => !h.appId || h.appId === app.id);
+        dockState.history.unshift(liveItem);
+        dockState.selectedId = liveId;
+        renderDockHistoryList();
+        renderDockOutput();
+      }
+
       if (activeRunStreams.has(runKey)) {
         try { activeRunStreams.get(runKey).close(); } catch {}
         activeRunStreams.delete(runKey);
@@ -2492,6 +2599,7 @@ async function runButton(app, button, { params } = {}) {
         liveItem.exitCode = exitCode ?? 0;
         liveItem.success = success ?? (liveItem.exitCode === 0);
         liveItem.killed = killed ?? false;
+        activeLiveItems.delete(runKey);
         if (dockState.appId === app.id) {
           renderDockHistoryList();
           if (dockState.selectedId === liveId) renderDockOutput();

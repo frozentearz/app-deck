@@ -2196,10 +2196,84 @@ body.dock-open .container {
   line-height: 1.6;
 }
 
-.markdown-view-container h1, .markdown-view-container h2, .markdown-view-container h3 {
+.markdown-view-container h1,
+.markdown-view-container h2,
+.markdown-view-container h3,
+.markdown-view-container h4,
+.markdown-view-container h5,
+.markdown-view-container h6 {
   margin-top: 16px;
   margin-bottom: 8px;
   color: var(--text);
+  font-weight: 600;
+}
+
+.markdown-view-container h1 { font-size: 1.5rem; }
+.markdown-view-container h2 { font-size: 1.3rem; }
+.markdown-view-container h3 { font-size: 1.15rem; }
+.markdown-view-container h4 { font-size: 1.05rem; }
+.markdown-view-container h5 { font-size: 0.95rem; }
+.markdown-view-container h6 { font-size: 0.9rem; }
+
+.markdown-view-container hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+.markdown-view-container p {
+  margin: 8px 0;
+}
+
+.markdown-view-container a {
+  color: var(--cyan, #06b6d4);
+  text-decoration: none;
+}
+
+.markdown-view-container a:hover {
+  text-decoration: underline;
+}
+
+.markdown-view-container ul,
+.markdown-view-container ol {
+  margin: 8px 0 8px 24px;
+  padding: 0;
+}
+
+.markdown-view-container li {
+  margin: 4px 0;
+}
+
+.markdown-view-container blockquote {
+  border-left: 3px solid var(--border);
+  padding: 4px 12px;
+  color: var(--text-muted);
+  margin: 12px 0;
+  background: var(--surface-subtle);
+  border-radius: 0 4px 4px 0;
+}
+
+.markdown-view-container pre {
+  background: #0d1117;
+  border: 1px solid var(--border);
+  border-radius: var(--r-card, 6px);
+  padding: 12px;
+  margin: 12px 0;
+  overflow-x: auto;
+}
+
+.markdown-view-container code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.markdown-view-container pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
 }
 
 .markdown-view-container table {

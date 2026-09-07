@@ -337,7 +337,7 @@ It manages local web servers, background daemons (pm2/node/python), and automati
 
       for (const b of buttonsToCheck) {
         for (const e of store.listHistory(app_id, b.id)) {
-          entries.push({ ...e, buttonId: b.id, label: b.label, outputFormat: b.outputFormat || e.outputFormat || 'text' });
+          entries.push({ ...e, appId: app_id, buttonId: b.id, label: b.label, outputFormat: b.outputFormat || e.outputFormat || 'text' });
         }
       }
       entries.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
