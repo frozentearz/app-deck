@@ -19,3 +19,8 @@ Thumbs.db
 # screenshots / artifacts
 public/*.png
 
+# agent & editor configs
+.agents/
+.opencode/
+
+

@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Executor } from './executor.js';
@@ -47,6 +47,55 @@ const MEDIA_MIME = {
   '.ogg': 'audio/ogg',
   '.pdf': 'application/pdf',
 };
+
+export function isAllowedOrigin(originStr) {
+  if (!originStr) return true;
+  try {
+    const parsed = new URL(originStr);
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]') {
+      return true;
+    }
+    if (hostname.endsWith('.local')) {
+      return true;
+    }
+    const ipv4Match = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const [_, a, b, c, d] = ipv4Match.map(Number);
+      if (a === 10) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 127) return true;
+    }
+    if (hostname.startsWith('fc') || hostname.startsWith('fd') || hostname.startsWith('fe80')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedMediaPath(filePath, store) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  const cleanPath = normalize(filePath);
+  const allowedRoots = [
+    normalize(tmpdir()),
+    normalize(projectRoot),
+  ];
+  if (store && store.dataDir) {
+    allowedRoots.push(normalize(store.dataDir));
+  }
+  if (store && typeof store.listApps === 'function') {
+    for (const app of store.listApps()) {
+      if (app.dir) {
+        allowedRoots.push(normalize(app.dir));
+      }
+    }
+  }
+  return allowedRoots.some((root) => cleanPath === root || cleanPath.startsWith(root.endsWith('/') ? root : `${root}/`));
+}
 
 function send(res, status, body) {
   const data = typeof body === 'string' ? body : JSON.stringify(body);
@@ -234,11 +283,21 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
   async function persistHistory(appId, buttonId, entry) {
     store.addHistory(appId, buttonId, entry);
     const key = `${appId}/${buttonId}`;
-    if (historyQueues.has(key)) return;
-    historyQueues.set(
-      key,
-      store.saveHistory().finally(() => historyQueues.delete(key))
-    );
+    const prev = historyQueues.get(key) || Promise.resolve();
+    const next = prev
+      .then(async () => {
+        await store.saveHistory();
+      })
+      .catch((err) => {
+        console.error(`[app-deck] persistHistory error for ${key}:`, err);
+      })
+      .finally(() => {
+        if (historyQueues.get(key) === next) {
+          historyQueues.delete(key);
+        }
+      });
+    historyQueues.set(key, next);
+    return next;
   }
 
   async function appView(app) {
@@ -266,6 +325,10 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
   const mcpSessions = new Map();
 
   const server = http.createServer(async (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && !isAllowedOrigin(origin)) {
+      return send(res, 403, { error: 'Forbidden: cross-origin access from external origin denied' });
+    }
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
     const { pathname } = url;
     const parts = pathname.split('/').filter(Boolean);
@@ -315,6 +378,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     if (resource === 'agent-guide' && parts.length === 2) return handleAgentGuide(res);
     if (resource !== 'apps') return notFound(res);
 
+    if (appId === 'status' && parts.length === 3) return handleAllAppsStatus(res);
     if (appId === undefined) return handleApps(req, res);
     if (subResource === 'logs' && parts.length === 4) return handleAppLogs(req, res, appId);
     if (subResource === 'logs' && parts.length === 5) return handleAppLogEntry(req, res, appId, parts[4]);
@@ -346,6 +410,9 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     const filePath = url.searchParams.get('path');
     if (!filePath) return badRequest(res, 'path parameter is required');
     const resolved = normalize(filePath);
+    if (!isAllowedMediaPath(resolved, store)) {
+      return send(res, 403, { error: 'Forbidden: access to path outside allowed directories is denied' });
+    }
     try {
       const stats = await stat(resolved);
       if (!stats.isFile()) return notFound(res);
@@ -795,16 +862,19 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
       'Cache-Control': 'no-cache, no-transform',
       'Connection': 'keep-alive',
     });
+    res.on('error', () => {});
 
     if (run && run.state === 'running' && run.executor) {
       const executor = run.executor;
       res.write(`event: init\ndata: ${JSON.stringify({ running: true, output: executor.output, startedAt: run.startedAt, runId: run.runId })}\n\n`);
 
       const onData = ({ chunk, fullOutput }) => {
+        if (res.writableEnded || res.destroyed) return;
         res.write(`event: data\ndata: ${JSON.stringify({ chunk, fullOutput })}\n\n`);
       };
 
       const onFinished = (result) => {
+        if (res.writableEnded || res.destroyed) return;
         res.write(`event: end\ndata: ${JSON.stringify(result)}\n\n`);
         res.end();
       };
@@ -869,6 +939,17 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     send(res, 200, { online });
   }
 
+  async function handleAllAppsStatus(res) {
+    const apps = store.listApps();
+    const statuses = {};
+    await Promise.all(
+      apps.map(async (app) => {
+        statuses[app.id] = await probeTcp(app.port);
+      })
+    );
+    send(res, 200, { statuses });
+  }
+
   async function handleOpenTerminal(req, res, appId) {
     if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
     const app = store.getApp(appId);
@@ -891,9 +972,13 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
     try {
       const content = await readFile(filePath);
       const type = MIME[extname(filePath)] ?? 'application/octet-stream';
+      const isVendor = pathname.startsWith('/vendor/');
+      const cacheControl = isVendor
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache, no-store, must-revalidate';
       res.writeHead(200, {
         'Content-Type': type,
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Cache-Control': cacheControl,
       });
       res.end(content);
     } catch {
@@ -908,10 +993,17 @@ export function probeTcp(port, host = '127.0.0.1', timeoutMs = 2000) {
   if (!port) return Promise.resolve(null);
   return new Promise((resolve) => {
     const socket = new net.Socket();
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch {}
+      resolve(result);
+    };
     socket.setTimeout(timeoutMs);
-    socket.once('connect', () => { socket.destroy(); resolve(true); });
-    socket.once('timeout', () => { socket.destroy(); resolve(false); });
-    socket.once('error', () => resolve(false));
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
     socket.connect(port, host);
   });
 }
@@ -920,6 +1012,7 @@ export function openNativeTerminal(dir) {
   if (!dir) return false;
   if (process.env.NODE_ENV === 'test') return true;
   const cleanDir = normalize(dir);
+  if (/[\r\n]/.test(cleanDir)) return false;
   if (process.platform === 'darwin') {
     const escaped = cleanDir.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const script = `tell application "Terminal" to do script "cd \\"${escaped}\\""\ntell application "Terminal" to activate`;

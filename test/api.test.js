@@ -878,3 +878,130 @@ test('POST run with params executes template substitution, injects env and persi
   assert.ok(entry.output.includes('ENV_Q=test_keyword'));
   assert.ok(entry.output.includes('LIMIT=10'));
 });
+
+test('GET /api/media enforces sandbox and rejects files outside allowed directories with 403', async (t) => {
+  const api = await makeApi(t);
+  const resForbidden = await api.fetch(`/api/media?path=${encodeURIComponent('/etc/hosts')}`);
+  assert.equal(resForbidden.status, 403);
+  const err = await resForbidden.json();
+  assert.ok(err.error.includes('Forbidden'));
+});
+
+test('Origin verification allows LAN/localhost and blocks external origins with 403', async (t) => {
+  const api = await makeApi(t);
+
+  // 1. Localhost origin -> allowed
+  const resLocal = await api.fetch('/api/health', {
+    headers: { Origin: 'http://localhost:6969' },
+  });
+  assert.equal(resLocal.status, 200);
+
+  // 2. Private LAN origin -> allowed
+  const resLan = await api.fetch('/api/health', {
+    headers: { Origin: 'http://192.168.1.150:6969' },
+  });
+  assert.equal(resLan.status, 200);
+
+  // 3. mDNS .local origin -> allowed
+  const resMdns = await api.fetch('/api/health', {
+    headers: { Origin: 'http://my-studio.local:6969' },
+  });
+  assert.equal(resMdns.status, 200);
+
+  // 4. External public origin -> 403 Forbidden
+  const resExternal = await api.fetch('/api/health', {
+    headers: { Origin: 'https://malicious-website.com' },
+  });
+  assert.equal(resExternal.status, 403);
+});
+
+test('persistHistory queues concurrent saves and persists all completed entries', async (t) => {
+  const api = await makeApi(t);
+  await api.fetch('/api/apps/concurrent-test', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '并发落盘测试',
+      dir: tmpdir(),
+      buttons: [
+        { id: 'fast-task', label: '任务', type: 'exec', command: 'echo "hello"' }
+      ]
+    })
+  });
+
+  const res1 = await api.fetch('/api/apps/concurrent-test/buttons/fast-task/run', { method: 'POST' });
+  assert.equal(res1.status, 202);
+
+  // Trigger rapid second run
+  await new Promise(r => setTimeout(r, 60));
+  const res2 = await api.fetch('/api/apps/concurrent-test/buttons/fast-task/run', { method: 'POST' });
+  assert.equal(res2.status, 202);
+
+  await new Promise(r => setTimeout(r, 200));
+
+  const logsRes = await api.fetch('/api/apps/concurrent-test/buttons/fast-task/logs');
+  const logs = await logsRes.json();
+  assert.equal(logs.length, 2);
+});
+
+test('openNativeTerminal rejects paths with newlines', async () => {
+  const { openNativeTerminal } = await import('../src/index.js');
+  assert.equal(openNativeTerminal('bad\ndir'), false);
+  assert.equal(openNativeTerminal('bad\r\ndir'), false);
+});
+
+test('GET /api/apps/status returns batch statuses for all apps in one roundtrip', async (t) => {
+  const api = await makeApi(t);
+  await api.fetch('/api/apps/app1', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '应用1', port: null })
+  });
+  await api.fetch('/api/apps/app2', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '应用2', port: 59997 })
+  });
+
+  const res = await api.fetch('/api/apps/status');
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(data.statuses);
+  assert.equal(data.statuses.app1, null);
+  assert.equal(data.statuses.app2, false);
+});
+
+test('serveStatic sets immutable long cache on /vendor/ and no-cache on regular files', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'appdeck-pub-'));
+  await mkdir(join(dir, 'vendor'), { recursive: true });
+  await writeFile(join(dir, 'vendor', 'lib.js'), 'console.log("lib")');
+  await writeFile(join(dir, 'index.html'), '<h1>app</h1>');
+
+  const dataDir = await mkdtemp(join(tmpdir(), 'appdeck-api-'));
+  const store = await new Store({ dataDir }).init();
+  const server = await createServer({
+    store,
+    publicDir: dir,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  t.after(() => {
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+
+  // 1. Vendor asset -> immutable cache
+  const resVendor = await fetch(`${base}/vendor/lib.js`);
+  assert.equal(resVendor.status, 200);
+  assert.equal(resVendor.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  // 2. Regular asset -> no-cache
+  const resIndex = await fetch(`${base}/index.html`);
+  assert.equal(resIndex.status, 200);
+  assert.equal(resIndex.headers.get('cache-control'), 'no-cache, no-store, must-revalidate');
+});
+
+
+
+

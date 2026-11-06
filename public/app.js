@@ -154,10 +154,20 @@ async function syncRunningButtonsStatus() {
   );
 }
 
-/** 探活所有配置了端口的项目（TCP 真实探活） */
+/** 探活所有配置了端口的项目（TCP 真实探活，优先走批量接口） */
 async function probeAllAppsStatus() {
   const targets = state.apps.filter((a) => a.port);
   if (targets.length === 0) return;
+  try {
+    const res = await api('/api/apps/status');
+    if (res && res.statuses) {
+      for (const [appId, online] of Object.entries(res.statuses)) {
+        state.appStatus[appId] = online;
+        updateAppProbeUI(appId, online);
+      }
+      return;
+    }
+  } catch {}
   await Promise.allSettled(
     targets.map(async (app) => {
       try {

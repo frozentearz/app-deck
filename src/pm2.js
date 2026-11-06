@@ -123,7 +123,7 @@ export class Pm2 {
     <key>UserName</key>
     <string>${user}</string>
     <key>KeepAlive</key>
-    <true/>
+    <false/>
     <key>ProgramArguments</key>
     <array>
       <string>/bin/sh</string>
