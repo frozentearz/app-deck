@@ -1077,6 +1077,7 @@ body.dock-open .container {
   justify-content: space-between;
   gap: 12px;
   min-height: 62px;
+  cursor: pointer;
   transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: var(--shadow-sm);
   position: relative;
@@ -2194,6 +2195,8 @@ body.dock-open .container {
   flex: 1;
   color: var(--text);
   line-height: 1.6;
+  white-space: normal;
+  word-break: normal;
 }
 
 .markdown-view-container h1,
@@ -2303,6 +2306,13 @@ body.dock-open .container {
   border-radius: var(--r-card);
   margin: 14px 0;
   overflow-x: auto;
+  white-space: normal;
+  word-break: normal;
+}
+
+.mermaid-svg-container svg {
+  max-width: 100%;
+  height: auto;
 }
 
 .mermaid-fallback-box {

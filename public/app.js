@@ -614,6 +614,23 @@ function createActionTile(app, button) {
   tile.className = `action-tile ${isRunning ? 'is-running' : ''}`;
   tile.dataset.buttonId = button.id;
 
+  const hasParams = Array.isArray(button.params) && button.params.length > 0;
+  if (hasParams) {
+    tile.classList.add('is-parameterized');
+  }
+
+  tile.addEventListener('click', () => {
+    if (isRunning) {
+      showDockForApp(app.id, button.id);
+      return;
+    }
+    if (hasParams) {
+      openParamModal(app, button);
+    } else {
+      runButton(app, button);
+    }
+  });
+
   const left = document.createElement('div');
   left.className = 'tile-left';
 
@@ -640,11 +657,6 @@ function createActionTile(app, button) {
   const fmtTag = document.createElement('span');
   fmtTag.className = `format-badge format-${format}`;
   fmtTag.textContent = format === 'json' ? '{} JSON' : (format === 'markdown' ? '📋 MD' : '📄 LOG');
-
-  const hasParams = Array.isArray(button.params) && button.params.length > 0;
-  if (hasParams) {
-    tile.classList.add('is-parameterized');
-  }
 
   head.append(label, tag, fmtTag);
   info.appendChild(head);
