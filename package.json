@@ -1,6 +1,6 @@
 {
   "name": "app-deck",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Cross-platform local project deck & script console with OS-native KeepAlive service, dual-mode execution, TCP probing, and native MCP server.",
   "license": "MIT",
   "author": "frozentearz",

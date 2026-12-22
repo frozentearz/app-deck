@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+### Fixed
+- Switched README image links to absolute `raw.githubusercontent.com` URLs so images render properly on npmjs.com.
+
 ## [0.1.1] - 2026-12-23
 
 ### Added
