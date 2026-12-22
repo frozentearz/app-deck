@@ -18,6 +18,10 @@ Thumbs.db
 
 # screenshots / artifacts
 public/*.png
+!public/apple-touch-icon.png
+!public/icon-192.png
+!public/icon-512.png
+scripts/capture-promo.mjs
 
 # secrets & test artifacts
 .env
