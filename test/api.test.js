@@ -1601,6 +1601,35 @@ test('Security & validation batch 2: cross-site GET guard, reserved status id, s
   assert.equal(zoneRes.status, 200);
 });
 
+test('serveStatic supports .png and .webmanifest MIME types for PWA icons', async (t) => {
+  const pubDir = await mkdtemp(join(tmpdir(), 'appdeck-static-mime-'));
+  await writeFile(join(pubDir, 'icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await writeFile(join(pubDir, 'site.webmanifest'), JSON.stringify({ name: 'App-Deck' }));
+  await writeFile(join(pubDir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+  const dataDir = await mkdtemp(join(tmpdir(), 'appdeck-api-mime-'));
+  const store = await new Store({ dataDir }).init();
+  const server = createServer({ store, publicDir: pubDir, service: makeFakeService() });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(resolve);
+  }));
+
+  const pngRes = await fetch(`http://127.0.0.1:${port}/icon.png`);
+  assert.equal(pngRes.status, 200);
+  assert.equal(pngRes.headers.get('content-type'), 'image/png');
+
+  const mfRes = await fetch(`http://127.0.0.1:${port}/site.webmanifest`);
+  assert.equal(mfRes.status, 200);
+  assert.match(mfRes.headers.get('content-type'), /^application\/manifest\+json/);
+
+  const svgRes = await fetch(`http://127.0.0.1:${port}/favicon.svg`);
+  assert.equal(svgRes.status, 200);
+  assert.equal(svgRes.headers.get('content-type'), 'image/svg+xml');
+});
+
 
 
 

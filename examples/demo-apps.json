@@ -1,0 +1,185 @@
+{
+  "apps": [
+    {
+      "id": "home-voice-hub",
+      "name": "Home & Device Control",
+      "description": "One-click system & LAN actions, remotely triggered by Siri / XiaoAi / webhooks",
+      "dir": "~",
+      "url": null,
+      "port": null,
+      "pinned": true,
+      "buttons": [
+        {
+          "id": "display-sleep",
+          "label": "Sleep Display (Remote)",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "echo \"[demo] macOS: pmset displaysleepnow\""
+        },
+        {
+          "id": "wake-pc",
+          "label": "Wake Desktop (WOL)",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "echo \"[demo] Sending WOL magic packet to desktop PC\""
+        },
+        {
+          "id": "vacuum",
+          "label": "Start Vacuum (Voice)",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "echo \"[demo] Triggering robot vacuum webhook zone=$PARAM_ZONE\"",
+          "params": [
+            {
+              "name": "zone",
+              "label": "Zone",
+              "type": "select",
+              "required": false,
+              "default": "living-room",
+              "options": ["all", "living-room", "kitchen"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cloud-github-watch",
+      "name": "Cloud & GitHub Watch",
+      "description": "On-demand zero-daemon dashboard: fleet topology, GitHub releases & SSL expiry",
+      "dir": "~",
+      "url": null,
+      "port": null,
+      "pinned": true,
+      "buttons": [
+        {
+          "id": "topology",
+          "label": "Fleet Topology",
+          "type": "exec",
+          "outputFormat": "markdown",
+          "command": "printf '%s\\n' '### Homelab & Cloud Topology' '' '```mermaid' 'flowchart LR' '  Voice[\"Siri / XiaoAi\"] --> Hub[\"App-Deck :6969\"]' '  Hub --> PC[\"Desktop (WOL)\"]' '  Hub --> Vac[\"Robot Vacuum\"]' '  Hub --> Cloud[\"GitHub & SSL\"]' '```'"
+        },
+        {
+          "id": "gh-watch",
+          "label": "GitHub Release Watch",
+          "type": "exec",
+          "outputFormat": "markdown",
+          "command": "echo \"[demo] gh release view -R $PARAM_REPO\"",
+          "params": [
+            {
+              "name": "repo",
+              "label": "Repository",
+              "type": "string",
+              "required": true,
+              "default": "mermaid-js/mermaid"
+            }
+          ]
+        },
+        {
+          "id": "ssl-check",
+          "label": "Check SSL Expiry",
+          "type": "exec",
+          "outputFormat": "json",
+          "command": "echo '{\"host\":\"example.com\",\"daysLeft\":67,\"valid\":true}'",
+          "params": [
+            {
+              "name": "host",
+              "label": "Domain",
+              "type": "string",
+              "required": true,
+              "default": "example.com"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dev-rescue-kit",
+      "name": "Developer Rescue Kit",
+      "description": "Commands you google every week: find port owners, disk hogs & Docker cleanup",
+      "dir": "~",
+      "url": null,
+      "port": null,
+      "pinned": false,
+      "buttons": [
+        {
+          "id": "port-owner",
+          "label": "Find Port Owner",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "lsof -nP -iTCP:\"$PARAM_PORT\" -sTCP:LISTEN || echo \"No process listening on $PARAM_PORT\"",
+          "params": [
+            {
+              "name": "port",
+              "label": "Port",
+              "type": "number",
+              "required": true,
+              "default": "6969"
+            }
+          ]
+        },
+        {
+          "id": "disk-hogs",
+          "label": "Largest node_modules",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "echo \"[demo] du -sh ~/Projects/*/node_modules | sort -hr | head -10\""
+        },
+        {
+          "id": "docker-prune",
+          "label": "Prune Docker Cache",
+          "type": "exec",
+          "outputFormat": "text",
+          "command": "echo \"[demo] docker system prune -f\""
+        }
+      ]
+    },
+    {
+      "id": "network-notify-bus",
+      "name": "Network & Notify Bus",
+      "description": "Public IP/proxy check, weekly Git report & shared MCP push notification bus",
+      "dir": "~",
+      "url": null,
+      "port": null,
+      "pinned": false,
+      "buttons": [
+        {
+          "id": "ip-check",
+          "label": "Check Public IP & Proxy",
+          "type": "exec",
+          "outputFormat": "json",
+          "command": "echo '{\"ip\":\"203.0.113.42\",\"country\":\"JP\",\"latencyMs\":38.4}'"
+        },
+        {
+          "id": "notify",
+          "label": "Push Alert to Phone",
+          "type": "exec",
+          "outputFormat": "json",
+          "command": "echo '{\"ok\":true,\"delivered\":true}'",
+          "params": [
+            {
+              "name": "msg",
+              "label": "Message",
+              "type": "text",
+              "required": true,
+              "placeholder": "Notification text..."
+            },
+            {
+              "name": "webhook",
+              "label": "Webhook Secret",
+              "type": "secret",
+              "required": false,
+              "placeholder": "Masked in history"
+            }
+          ]
+        },
+        {
+          "id": "weekly-git",
+          "label": "Weekly Git Summary",
+          "type": "exec",
+          "outputFormat": "markdown",
+          "command": "echo \"[demo] git log --since='7 days ago' --stat\""
+        }
+      ]
+    }
+  ]
+}

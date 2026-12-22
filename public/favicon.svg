@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#15192b"/>
+      <stop offset="100%" stop-color="#090b12"/>
+    </linearGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0.5"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="15" y1="15" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="22%" cy="18%" r="60%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#090b12" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="url(#bg)" stroke="url(#border)" stroke-width="2"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="14" fill="url(#glow)"/>
+  <rect x="15" y="15" width="15" height="15" rx="4.5" fill="url(#accent)"/>
+  <rect x="34" y="15" width="15" height="15" rx="4.5" fill="#f1f5f9" fill-opacity="0.92"/>
+  <rect x="15" y="34" width="15" height="15" rx="4.5" fill="#cbd5e1" fill-opacity="0.58"/>
+  <rect x="34" y="34" width="15" height="15" rx="4.5" fill="#38bdf8" fill-opacity="0.78"/>
+</svg>
