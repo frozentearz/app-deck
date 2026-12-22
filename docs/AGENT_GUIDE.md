@@ -104,7 +104,7 @@ AI 接入 App-Deck 的标准执行流程（**强制遵循计划先行与人机�
 
        | 按钮名称 | 按钮标识 | 执行类型 | 输出格式 (text/json/markdown) | 执行命令 | 用途说明 |
        |---|---|---|---|---|---|
-       | 启动服务 | `start` | 常驻守护 | text | `npm run dev` | 拉起开发服务，支持崩溃自愈 |
+       | 启动服务 | `start` | 常驻守护 | text | `npm run dev` | 由 pm2 后台按需常驻（`--no-autorestart`，手动/API 启停） |
        | 运行测试 | `test` | 单次执行 | text | `npm test` | 执行全套自动化测试 |
        | 接口探活 | `health` | 单次执行 | json | `curl -s http://localhost:3000/api/health` | 自动以可折叠 JSON 树展示 |
        | 架构拓扑 | `arch` | 单次执行 | markdown | `cat docs/architecture.md` | 自动渲染 Markdown 与 Mermaid 图 |
@@ -365,7 +365,7 @@ flowchart LR
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/health` | 服务健康检查 |
+| GET | `/api/health` | 服务健康检查，返回 `{ status, pid, daemon }` |
 | GET | `/api/agent-guide` | 获取本 AI 接入指南文档（别名 `/api/aiusage`） |
 | GET | `/api/export` | 导出全部配置（备份 / 迁移） |
 | POST | `/api/import` | 导入配置（覆盖） |
@@ -377,8 +377,13 @@ flowchart LR
 **守护/自启说明**：
 
 - App-Deck 自身不再依赖 `pm2`，直接通过操作系统用户级原生服务托管（macOS `launchd`、Linux `systemd --user`、Windows `schtasks`），`pm2Installed` 仅反映项目内 `managed` 按钮所需的 `pm2` 可用性
-- `POST /api/system/daemon` 开启时：由 OS 原生服务拉起 app-deck（macOS/Linux 带 `KeepAlive`/`Restart=always` 保活），当前临时进程自动退出释放端口；关闭时：若当前正由系统服务托管，会先拉起独立进程接棒端口，再卸载/停止系统服务
-- `POST /api/system/startup` 在 macOS 上写入用户级 LaunchAgent（`~/Library/LaunchAgents`），Linux 上调用 `systemctl --user enable/disable`（若无用户总线则返回 `manual` 手动命令），Windows 上写入用户级计划任务 XML（无黑框、取消 72h 超时限制）
+- `POST /api/system/daemon` 与 `POST /api/system/startup` 共用并发互斥锁（并发调用返回 `409`）；不支持的系统后端返回 `503`
+- `POST /api/system/daemon` 开启时：由 OS 原生服务拉起 app-deck（若当前已是守护进程则返回 `{ enabled: true, already: true }`），否则当前临时进程响应后自动退出释放端口；关闭时：若当前正由守护进程托管，会先拉起独立进程接棒端口再卸载/停止系统服务
+- `POST /api/system/startup`：
+  - **macOS**：守护开启时使用 `com.app-deck.server`（`KeepAlive` + `AbandonProcessGroup` + `ThrottleInterval=2`，切换自启仅移动 plist，不中断运行中服务）；仅开自启不开守护时使用独立标签 `com.app-deck.startup`（`KeepAlive=false`，不注入 `APP_DECK_DAEMON=1`）
+  - **Linux**：写入 `~/.config/systemd/user/app-deck.service`（`KillMode=process`，按守护状态切换 `Restart=always/no` 与 `APP_DECK_DAEMON=1`），若无用户 D-Bus 总线则返回 `manual` 手动命令
+  - **Windows**：写入 UTF-8 编码的任务计划 XML（`ExecutionTimeLimit=PT0S`、`Hidden=true`，守护开启时附加 `--win-daemon` 同步 `app-deck.pid`）；后台常驻为无黑框独立进程 + PID 管理
+- **启动自动恢复托管项目**：App-Deck 正式入口启动后（非测试模式），若检测到已安装 `pm2`、当前 `pm2 jlist` 为空且 `dump.pm2` 中存在非 `app-deck` 条目，会自动执行一次 `pm2 resurrect`（若快照仍残留 `app-deck` 会自动清理并重新 `pm2 save`）
 
 ---
 
@@ -494,7 +499,7 @@ curl http://localhost:6969/api/apps/tomcat/buttons/start/logs
 ## 8. 最佳实践
 
 1. **严格落实三维闭环验收**：注册完成后依次执行「配置一致性 -> 安全动作试跑 (exitCode === 0) -> TCP端口探活 (online: true)」，确保全部按钮开箱即用
-2. **识别一次性 vs 常驻**：把握不定时优先 `exec`，避免 pm2 反复拉起
+2. **识别一次性 vs 常驻**：把握不定时优先 `exec`，避免把一次性脚本误设为 `managed` 常驻进程
 3. **显式声明 outputFormat**：当脚本产物为结构化 JSON 或含 Mermaid 图表的 Markdown 时，在按钮上显式声明 `"outputFormat": "json"` 或 `"outputFormat": "markdown"`，App-Deck Dock 底部控制台将直接精准渲染，用户无需手动切换
 4. **巧用内联解释器脚本**：临时小工具、探测或轻量数据统计无需在磁盘创建独立脚本文件，直接在 `command` 字段中写 `python3 -c "..."` 或 `bash -c "..."`
 5. **命令写相对路径**：cwd 单独用 `dir`/`cwd` 字段表达，不要拼在 command 里，便于维护

@@ -1,6 +1,6 @@
 # App-Deck
 
-跨平台「项目台账 + 脚本按钮控制台」。一个网页管理你所有的 Web 应用与运维脚本：项目置顶、分组管理、双模执行、TCP 端口探活、pm2 守护以及 AI 自动接入。
+跨平台「项目台账 + 脚本按钮控制台」。一个网页管理你所有的 Web 应用与运维脚本：项目置顶、分组管理、双模执行、TCP 端口探活、OS 原生服务保活、pm2 托管按钮以及 AI 自动接入。
 
 ---
 
@@ -52,7 +52,7 @@
 | **完整 i18n 国际化** | 100% 双语支持（默认中文，支持一键切换英文），词条全量对齐覆盖 |
 | **深浅色与色盘** | 默认 Obsidian 深色空间，支持深浅外观切换及 4 套精调主题强调色 |
 | **跨平台支持** | 完整支持 macOS、Linux 与 Windows（含 GBK/UTF-8 智能双轨解码） |
-| **开机自启** | macOS 用户级 launchd 一键开关（无密码免弹窗）|
+| **原生常驻与开机自启** | App-Deck 自身直连系统用户级原生服务（macOS `launchd` KeepAlive / Linux `systemd --user` / Windows `schtasks`），免管理员权限 |
 | **AI 自动对接** | 幂等 HTTP API 与 MCP 原生协议直连，顶部内置「AI 接入」按钮一键复制对接提示词 |
 
 ---
@@ -85,13 +85,20 @@ flowchart TD
         Router --> Probe
     end
 
-    subgraph Execution ["双模执行层"]
-        PM2["pm2 守护进程管理器<br/>(长期常驻 / 自启 / 崩溃自愈)"]
+    subgraph HostService ["系统原生服务层 (App-Deck 自身)"]
+        OSService["OS 原生服务托管<br/>(launchd / systemd --user / schtasks)<br/>开机自启 & KeepAlive 保活"]
+    end
+
+    subgraph Execution ["双模执行层 (项目按钮)"]
+        PM2["pm2 托管管理器<br/>(managed 按钮按需常驻启停)"]
         Subprocess["Subprocess 执行器<br/>(单次脚本 / 环境变量注入 / 输出捕获 / 超时取消 / 实时推流)"]
         
         ParamEngine -->|"managed 模式"| PM2
         ParamEngine -->|"exec 模式"| Subprocess
     end
+
+    OSService -->|"托管与保活"| Router
+    Router -.->|"启动时按需恢复快照"| PM2
 
     subgraph Storage ["持久化层 (~/.app-deck/)"]
         AppsJson[("apps.json<br/>项目与按钮台账")]
@@ -117,7 +124,7 @@ flowchart TD
 ### 1. 准备环境
 
 - Node.js >= 18（https://nodejs.org）
-- 安装 pm2 进程管理（全局一次性安装）：
+- （可选）安装 pm2 进程管理（仅项目内 `managed` 托管按钮需要，App-Deck 自身已无需 pm2）：
   ```bash
   npm install pm2 -g
   ```
@@ -143,11 +150,25 @@ npm start
 ```
 
 服务启动后，在 App-Deck 界面右上角「系统引擎」菜单中即可直接可视化开关「守护进程」与「开机自启」：
-- **macOS**：用户级 `LaunchAgent`（`com.app-deck.server`，支持 `KeepAlive` 崩溃自动重启，免 `sudo`）
-- **Linux**：用户级 `systemd --user`（`app-deck.service`，支持 `Restart=always`）
-- **Windows**：用户级计划任务（`AppDeck` 登录自启与后台静默运行）
+- **macOS**：用户级 `LaunchAgent`（`com.app-deck.server` 支持 `KeepAlive` 崩溃自动重启与 `AbandonProcessGroup` 保护子进程，仅开自启时使用 `com.app-deck.startup`，免 `sudo`）
+- **Linux**：用户级 `systemd --user`（`app-deck.service`，`KillMode=process`，开启守护时 `Restart=always`，无用户总线时返回手动命令）
+- **Windows**：用户级计划任务（`AppDeck` 登录自启，取消 72h 超时限制并隐藏任务项）；后台常驻通过无黑框独立进程 + PID 追踪实现（注：任务计划不提供 OS 级秒级崩溃重启）
 
-> 项目内的 `managed` 类型托管按钮继续使用 `pm2` 守护；App-Deck 启动时若检测到 `pm2` 存在已保存快照（`dump.pm2`）且当前未运行，会顺带自动恢复托管服务。
+> 项目内的 `managed` 类型托管按钮继续使用 `pm2` 守护；App-Deck 启动时若检测到 `pm2` 当前列表为空且 `dump.pm2` 存在非 `app-deck` 项目，会顺带自动执行 `pm2 resurrect` 恢复托管服务。
+
+### 常用状态与日志排查
+
+```bash
+# macOS (launchd)
+launchctl print gui/$(id -u)/com.app-deck.server
+tail -f ~/.app-deck/logs/server.out.log ~/.app-deck/logs/server.err.log
+
+# Linux (systemd --user)
+systemctl --user status app-deck.service
+
+# Windows (schtasks)
+schtasks /Query /TN AppDeck
+```
 
 ---
 
@@ -206,6 +227,7 @@ npm test            # 运行全部自动化测试用例 (node --test)
 ## 功能迭代与交付记录
 
 ### 已交付特性
+- [x] **跨平台 OS 原生服务托管与保活**：App-Deck 自身脱离 PM2，直连 macOS `launchd`、Linux `systemd --user`、Windows `schtasks` 实现开机自启与后台保活，并在启动时按需自动恢复已保存的 PM2 托管项目。
 - [x] **内置原生 MCP Server 支持**：支持 `stdio` 与 `HTTP/SSE` 双通道，提供 5 大 Tools 与 `appdeck://apps` Resources 资源预热。
 - [x] **轻量参数化按钮 (Param Schema)**：支持文本、数值、下拉选择等参数规格，支持 `{{key}}` 模板插值与 `PARAM_*` 环境变量注入。
 - [x] **一键唤醒本地终端**：跨平台（macOS / Windows / Linux）自动 `cd` 唤醒本地终端。
