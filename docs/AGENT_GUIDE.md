@@ -1,16 +1,11 @@
 # AI 接入指南与 API / MCP 文档
 
-> **文档版本 (Document Version)**: `v3.0.0` (2026-08-28)
-> 
-> **设计初衷与核心价值：**
-> 
-> App-Deck 是项目运维与快捷脚本的**唯一定义中心**，人类与 AI 共同使用这一套资产：
-> 
-> 1. **用户通过 Web 界面统一查看**：用户可以直接在 Web 控制台查看各个项目的快捷功能与运行状态，并享受 JSON 语法树、Markdown 与 Mermaid 架构图的自动渲染；
-> 2. **AI 代为执行与跨 Agent 运维**：
->    - **原生 MCP 支持**：内置标准 Model Context Protocol (MCP) Server，支持 Claude Desktop / Cursor / Antigravity 一键挂载为原生 Tool；
->    - **跨 Agent 一键接管**：跨不同 Agent 只要通过 MCP 工具或 REST API，任何 Agent 都能立刻安全接管项目与参数化按钮调度；
->    - **统一管理，避免脚本散落**：彻底避免不同的 Agent 把脚本随地写在各个地方、难以管理和维护的混乱局面。
+> **文档版本**: `v3.0.0`
+>
+> App-Deck 是项目运维与快捷脚本的唯一定义中心，人与 AI 共用同一套资产：
+>
+> 1. **Web 控制台**：集中查看项目状态与快捷按钮，支持 JSON 树、Markdown 与 Mermaid 渲染；
+> 2. **AI 调度与接管**：内置原生 MCP Server（支持 Claude Desktop / Cursor / Antigravity），也可直接通过 REST API 调度参数化按钮，避免脚本散落各处。
 
 ## 目录
 
@@ -22,7 +17,7 @@
 4. [数据模型](#4-数据模型)
    - [4.1 type 选择规则与 pm2 托管 (managed) 铁律](#41-type-选择规则与-pm2-托管-managed-铁律)
    - [4.2 动态参数传参与零交互铁律](#42-动态参数传参与零交互铁律)
-   - [4.3 按钮命令支持的 4 种脚本形态](#43-按钮命令支持的-4-种脚本形态)
+   - [4.3 按钮命令支持的 3 种脚本形态](#43-按钮命令支持的-3-种脚本形态)
 5. [接口清单](#5-接口清单)
    - [5.1 项目 CRUD](#51-项目-crud)
    - [5.2 按钮 CRUD](#52-按钮-crud)
@@ -36,7 +31,7 @@
    - [6.5 跨 Agent 运维接管标准 4 步流 (Agent SOP)](#65-跨-agent-运维接管标准-4-步流-agent-sop)
 7. [幂等与并发](#7-幂等与并发)
 8. [最佳实践](#8-最佳实践)
-9. [按钮输出多模态格式化规范](#9-按钮输出多模态格式化规范)
+9. [多形态输入与多格式输出规范 (Multi-Format I/O)](#9-多形态输入与多格式输出规范-multi-format-io)
 
 ---
 
@@ -47,7 +42,7 @@ App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE �
 ### 0.1 客户端一键配置
 
 #### Claude Desktop / Cursor / Windsurf (`claude_desktop_config.json` 或 `.cursor/mcp.json`)
-> 💡 提示：在 WebUI 顶栏点击「AI 接入」即可一键复制当前宿主机 100% 真实的免修改配置。
+> 提示：点击 WebUI 顶栏「AI 接入」即可复制适配当前宿主机的 MCP 配置。
 
 ```json
 {
@@ -73,7 +68,7 @@ App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE �
 |:---|:---|:---|
 | `list_apps` | 枚举所有登记的项目、端口、在线状态及按钮（含 `params` 参数定义） | 无 |
 | `run_button` | 执行指定项目的按钮，支持传递动态参数字典 `params`，自动等待结果返回完整日志 | `app_id` (必填), `button_id` (必填), `params` (可选), `wait_timeout_ms` (可选，默认 30s) |
-| `get_app_logs` | 获取项目的最新执行历史流水账 | `app_id` (必填), `button_id` (可选), `limit` (可选，默认 10) |
+| `get_app_logs` | 获取项目执行历史 | `app_id` (必填), `button_id` (可选), `limit` (可选，默认 10) |
 | `get_app_status` | 实时探活项目端口与在线状态 | `app_id` (必填) |
 | `stop_button` | 强制终止正在运行的任务或停止 pm2 托管服务 | `app_id` (必填), `button_id` (必填) |
 
@@ -81,9 +76,9 @@ App-Deck 内置了标准的 MCP Server，支持 **stdio 模式**与 **HTTP/SSE �
 
 | 资源 URI | 资源名称 | 描述 |
 |:---|:---|:---|
-| `appdeck://apps` | 全量项目台账 | 提供所有已登记项目的完整配置、端口、在线状态及全部按钮与参数 Schema，支持开局秒级预热 |
-| `appdeck://apps/{appId}` | 单项目配置详情 | 提供指定项目的专属按钮与参数 Schema（如 `appdeck://apps/tomcat`） |
-| `appdeck://guide` | AI 规范与接入指南 | 提供完整参数规格（file/secret/number等）、Mermaid 架构图与媒体流式渲染规范 |
+| `appdeck://apps` | 全量项目台账 | 返回所有已登记项目的配置、端口、在线状态、按钮与参数 Schema |
+| `appdeck://apps/{appId}` | 单项目配置详情 | 返回指定项目的按钮与参数 Schema（如 `appdeck://apps/tomcat`） |
+| `appdeck://guide` | AI 规范与接入指南 | 返回参数规格、Mermaid 范式与媒体代理规范 |
 
 ---
 
@@ -125,7 +120,7 @@ AI 在注册完成后，必须按顺序执行三维验收闭环：
 
 ```mermaid
 flowchart LR
-  A["1. 配置级验收<br/>(GET /api/apps/:id)"] --> B["2. 动作级验收<br/>(POST .../run + logs)"] --> C["3. 端口探活验收<br/>(GET .../status)"]
+  A["1. 配置核对<br/>GET /api/apps/:id"] --> B["2. 安全试跑<br/>POST .../run + logs"] --> C["3. 端口探活<br/>GET .../status"]
 ```
 
 1. **第 1 维：静态配置一致性验收**
@@ -135,7 +130,7 @@ flowchart LR
    - 紧接着拉取 `GET /api/apps/:appId/buttons/:buttonId/logs`，断言 `exitCode === 0` 且 `success === true`，确保无路径错漏或依赖缺失。
 3. **第 3 维：服务端口探活验收**
    - 针对 Web 常驻服务，发起启动后调用 `GET /api/apps/:appId/status`；
-   - 断言返回 `{ "online": true }`，确保 TCP 端口已被真正监听，卡片翡翠绿呼吸灯正常亮起。
+   - 断言返回 `{ "online": true }`，确认 TCP 端口已被监听、状态指示灯在线。
 
 #### 1.1.2 破坏性按钮四级安全防御矩阵 (Destructive Action Safety Matrix)
 
@@ -273,9 +268,9 @@ flowchart LR
 1. **动态参数插值与注入**：声明 `params` 后，执行命令时可通过 `POST .../run` Body 携带 `{ "params": { "query": "hello" } }`。底层会完成环境变量 `"$PARAM_<KEY>"` 注入与 `{{key}}` 模板原始字符串替换——注意 `{{key}}` 不做 shell 转义，**若参数可能来自不可信用户输入，请在命令中使用 `"$PARAM_<KEY>"` 而非 `{{key}}`**；
 2. **零交互式提示 (Non-Interactive)**：命令执行过程中不能要求终端交互输入（如 `read -p`、交互式 `sudo` 密码输入、`npm init` 问答等），需配置 `-y`、`--non-interactive` 或以免密方式执行。
 
-### 4.3 按钮命令支持的 4 种脚本形态
+### 4.3 按钮命令支持的 3 种脚本形态
 
-按钮底层直接由操作系统的 Shell 环境执行，AI 可以灵活生成以下多种脚本形态：
+按钮命令由操作系统 Shell 执行，常见写法有 3 种：
 
 1. **直接调用独立脚本文件**：
    - 依赖项目工作目录（`dir` / `cwd`），支持相对路径：
@@ -511,48 +506,47 @@ curl http://localhost:6969/api/apps/tomcat/buttons/start/logs
 
 ---
 
-## 9. 按钮多形态输入与多格式输出规范 (Multi-Format I/O)
+## 9. 多形态输入与多格式输出规范 (Multi-Format I/O)
 
-App-Deck 控制台内置了多模态执行与渲染中枢，支持丰富多样的参数输入与结果渲染形态：
+### 9.1 输入端参数类型 (Typed Inputs)
+- **`string` / `text`**：单行 / 多行文本；
+- **`number`**：数值（含类型校验）；
+- **`boolean`**：开关勾选；
+- **`select`**：枚举单选下拉；
+- **`file` / `directory`**：本地文件或目录路径（支持直接拖拽填充）；
+- **`secret`**：密码 / Token（输入掩码显示，历史记录自动脱敏）。
 
-### 9.1 输入端多形态参数 (Typed Inputs)
-- **`string` / `text`**：基础单行与多行文本输入；
-- **`number`**：数值输入（自带数值类型校验与范围约束）；
-- **`boolean`**：开关与 Flag 勾选；
-- **`select`**：枚举选项单选下拉；
-- **`file` / `directory`**：本地文件与目录绝对路径（支持从桌面/Finder **直接拖拽文件进输入框** 自动提取填充完整路径）；
-- **`secret`**：敏感 Token / 密码（输入框显示为 `••••••••` 掩码，并配备 👁️ 明密文切换）。
+### 9.2 输出端渲染格式 (Expressive Outputs)
 
-### 9.2 输出端多格式渲染 (Expressive Outputs)
-
-| outputFormat | 展现与渲染机制 | 推荐应用场景 | 示例命令 |
+| outputFormat | 渲染方式 | 适用场景 | 示例命令 |
 |---|---|---|---|
-| **`text`** (默认) | 标准 stdout 文本输出。支持 ANSI 彩色控制符与 `INFO`（蓝）、`WARN`（黄）、`ERROR`（红）日志级别高亮 | 普通文本、构建日志、服务输出、系统探测 | `echo -e "[INFO] 服务启动成功"` |
-| **`json`** | 自动解析 JSON 并呈现为可交互折叠的语法树，高亮键值与类型（解析异常时平滑降级展示文本） | 接口健康探活、配置读取、统计数据提取 | `curl -s http://localhost:6969/api/health` |
-| **`markdown`** | 完整支持 Markdown 语法（标题、数据表格、列表）、**内置离线 Mermaid v11 矢量引擎**（支持 `flowchart` 与 `architecture-beta` 专业系统架构图）、以及通过 `/api/media?path=...` 直接预览本地生成的图片与视频播放器 | 系统大盘报告、设备拓扑、指标矩阵、图像/视频生成产物直显 | 见下方 Mermaid 架构图范式 |
+| **`text`** (默认) | stdout 文本，支持 ANSI 颜色与 `INFO` / `WARN` / `ERROR` 高亮 | 构建日志、服务输出、系统探测 | `echo "[INFO] done"` |
+| **`json`** | 可折叠 JSON 语法树（解析失败自动回退文本） | 健康探活、配置读取、指标输出 | `curl -s http://localhost:6969/api/health` |
+| **`markdown`** | Markdown（标题/表格/列表）、离线 Mermaid v11 图表、`/api/media?path=...` 图片/视频预览 | 巡检报告、设备拓扑、媒体产物 | 见下方 Mermaid 范式 |
 
-#### Mermaid v11 架构图标准范式（推荐 AI 在生成架构按钮时采用）：
+#### Mermaid v11 范式
 
-**1. 云原生与微服务架构图（`architecture-beta`）**：
+**1. 架构图（`architecture-beta`）**
 ````markdown
 ```mermaid
 architecture-beta
-  group cluster(cloud)[应用集群 (:6969)]
-  service core(server)[App-Deck Core] in cluster
-  service pm2(disk)[PM2 Daemon] in cluster
-  service store(database)[Local JSON Store] in cluster
+  group host(server)[App-Deck :6969]
+  service core(server)[HTTP & MCP] in host
+  service store(database)[JSON Store] in host
+  service pm2(disk)[PM2 (managed)] in host
 
-  core:B -- T:pm2
   core:R -- L:store
+  core:B -- T:pm2
 ```
 ````
 
-**2. 传统流程与数据流图（`flowchart TD`）**：
+**2. 流程 / 调用链图（`flowchart LR`）**
 ````markdown
 ```mermaid
-flowchart TD
-  Client["Web UI 前端"] -->|REST / SSE| Core["App-Deck 服务端"]
-  Core -->|进程树管理| Runner["本地脚本执行器"]
-  Core -->|状态探活| PM2["PM2 守护进程"]
+flowchart LR
+  Client["Web UI / MCP"] --> Core["App-Deck"]
+  Core --> Exec["exec 脚本"]
+  Core --> PM2["pm2 托管"]
+  Core --> Store["~/.app-deck"]
 ```
 ````
