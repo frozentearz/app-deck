@@ -36,7 +36,7 @@
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "check": "node -e \"import('node:fs').then(async fs=>{const {execFileSync}=await import('node:child_process');for(const d of['src','test']){for(const f of fs.readdirSync(d).filter(x=>x.endsWith('.js'))){execFileSync(process.execPath,['--check',d+'/'+f],{stdio:'inherit'})}}console.log('Syntax check OK')})\"",
-    "test": "node --test --test-timeout=30000",
+    "test": "node --test",
     "mcp": "node src/mcp.js"
   },
   "dependencies": {

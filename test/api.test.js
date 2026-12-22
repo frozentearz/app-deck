@@ -515,7 +515,7 @@ test('POST /api/system/daemon works without pm2: enable calls service.enableDaem
 
   const enRes = await api.fetch('/api/system/daemon', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Connection: 'close' },
     body: JSON.stringify({ enabled: true }),
   });
   assert.equal(enRes.status, 200);
