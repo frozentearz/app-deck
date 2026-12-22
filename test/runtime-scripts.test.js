@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const XIAOAI_BRIDGE_PATH = '/Users/frazier/.app-deck/xiaoai_bridge.js';
-const PUSH_WECHAT_PATH = '/Users/frazier/.app-deck/push_wechat.py';
+const XIAOAI_BRIDGE_PATH = join(homedir(), '.app-deck', 'xiaoai_bridge.js');
+const PUSH_WECHAT_PATH = join(homedir(), '.app-deck', 'push_wechat.py');
 
 test('xiaoai_bridge exports testable helpers without side effects and validates MQTT / prototype safety', {
   skip: !existsSync(XIAOAI_BRIDGE_PATH),
