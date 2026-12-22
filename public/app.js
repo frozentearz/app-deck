@@ -913,11 +913,15 @@ function createActionTile(app, button) {
   fmtTag.className = `format-badge format-${format}`;
   fmtTag.textContent = format === 'json' ? '{} JSON' : (format === 'markdown' ? '📋 MD' : '📄 LOG');
 
-  head.append(label, tag, fmtTag);
+  head.appendChild(label);
   info.appendChild(head);
 
+  const meta = document.createElement('div');
+  meta.className = 'tile-meta';
+  meta.append(tag, fmtTag);
+
   if (button.command) {
-    const cmd = document.createElement('div');
+    const cmd = document.createElement('span');
     cmd.className = 'tile-command';
     cmd.textContent = button.command;
     cmd.title = `${t('copyCommand')}: ${button.command}`;
@@ -926,8 +930,9 @@ function createActionTile(app, button) {
       closeTransientMenus();
       copyText(button.command, `${t('copied')}: ${button.command}`);
     });
-    info.appendChild(cmd);
+    meta.appendChild(cmd);
   }
+  info.appendChild(meta);
 
   left.appendChild(info);
   tile.appendChild(left);
