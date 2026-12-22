@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.svg" width="96" height="96" alt="App-Deck logo" />
+  <img src="https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/logo.svg" width="96" height="96" alt="App-Deck logo" />
 </p>
 
 <h1 align="center">App-Deck</h1>
@@ -25,15 +25,15 @@
 
 ## Preview
 
-![App-Deck Console Overview](docs/images/en/overview.png)
+![App-Deck Console Overview](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/en/overview.png)
 
 | Topology (Markdown + Mermaid v11) | Report (GitHub Release Watch) |
 | :---: | :---: |
-| ![Fleet Topology](docs/images/en/dock-mermaid.png) | ![GitHub Release Watch](docs/images/en/dock-markdown.png) |
+| ![Fleet Topology](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/en/dock-mermaid.png) | ![GitHub Release Watch](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/en/dock-markdown.png) |
 
 | JSON Output & Secret Masking | Typed Parameter Modal (File / Number / Toggle) |
 | :---: | :---: |
-| ![JSON Output & Secret Masking](docs/images/en/dock-json.png) | ![Compress Video Modal](docs/images/en/param-modal.png) |
+| ![JSON Output & Secret Masking](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/en/dock-json.png) | ![Compress Video Modal](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/en/param-modal.png) |
 
 ---
 
@@ -52,7 +52,7 @@
 
 ## Architecture
 
-![App-Deck Architecture](docs/images/architecture.svg)
+![App-Deck Architecture](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/architecture.svg)
 
 ---
 
@@ -61,12 +61,24 @@
 **Requirements**: Node.js `>= 18`. `pm2` is **optional** (only needed for `managed` project buttons — App-Deck itself has zero pm2 dependency).
 
 ```bash
+npm i -g app-deck
+app-deck
+```
+
+Open <http://127.0.0.1:6969>. User data and logs stay isolated under `~/.app-deck/` (`0700` dir, `0600` files). Want to try all features immediately? Import [examples/demo-apps.json](examples/demo-apps.json) (Home & Device Control, Cloud & GitHub Watch, Developer Rescue Kit, and Network & Notify Bus).
+
+> Note: Use `npm i -g app-deck` (not `npx`) when enabling the OS-native daemon service. To upgrade, run `npm update -g app-deck` and restart the service.
+
+<details>
+<summary>Run from source</summary>
+
+```bash
 git clone https://github.com/frozentearz/app-deck.git
 cd app-deck
 npm install && npm start
 ```
 
-Open <http://127.0.0.1:6969>. User data and logs stay isolated under `~/.app-deck/` (`0700` dir, `0600` files). Want to try all features immediately? Import [examples/demo-apps.json](examples/demo-apps.json) (Home & Device Control, Cloud & GitHub Watch, Developer Rescue Kit, and Network & Notify Bus).
+</details>
 
 ---
 

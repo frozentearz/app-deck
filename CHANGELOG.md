@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
+### Added
+- Enabled public npm package publishing (`npm i -g app-deck`): added `app-deck` CLI bin entry, `#!/usr/bin/env node` shebang on `src/index.js`, and explicit `files` whitelist in `package.json`.
+- Updated `README.md` and `README.en.md` quick start guides to lead with `npm i -g app-deck`.
+
+### Fixed
+- Used explicit `APP_DECK_UNIT=startup` marker instead of `INVOCATION_ID` to detect Linux startup-only systemd units.
+- Removed Node 20-only `--test-timeout=30000` flag from `package.json` test script for Node 18 compatibility; enforced timeout at CI job level.
+
+### Historical (included in `v0.1.0`)
+
 ### Added
 - Cross-platform OS-native user service manager (`src/service.js`): macOS `launchd` (`KeepAlive`, dual-label `com.app-deck.server` / `com.app-deck.startup`), Linux `systemd --user` (`KillMode=process`, `Restart=always/no`), and Windows `schtasks` (UTF-8 XML, `--win-daemon` PID sync).
 - Automatic PM2 snapshot restore (`restoreManagedFromDump`) on App-Deck boot when PM2 has no active processes and `dump.pm2` contains non-`app-deck` entries.

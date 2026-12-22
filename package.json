@@ -1,8 +1,7 @@
 {
   "name": "app-deck",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cross-platform local project deck & script console with OS-native KeepAlive service, dual-mode execution, TCP probing, and native MCP server.",
-  "private": true,
   "license": "MIT",
   "author": "frozentearz",
   "homepage": "https://github.com/frozentearz/app-deck#readme",
@@ -27,8 +26,15 @@
   "type": "module",
   "main": "src/index.js",
   "bin": {
-    "app-deck-mcp": "./src/mcp.js"
+    "app-deck": "src/index.js",
+    "app-deck-mcp": "src/mcp.js"
   },
+  "files": [
+    "src",
+    "public",
+    "docs/AGENT_GUIDE.md",
+    "examples/demo-apps.json"
+  ],
   "engines": {
     "node": ">=18"
   },

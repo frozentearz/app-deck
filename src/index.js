@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createReadStream, statSync, accessSync, writeFileSync, unlinkSync, constants as fsConstants } from 'node:fs';

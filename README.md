@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/logo.svg" width="96" height="96" alt="App-Deck logo" />
+  <img src="https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/logo.svg" width="96" height="96" alt="App-Deck logo" />
 </p>
 
 <h1 align="center">App-Deck</h1>
@@ -25,15 +25,15 @@
 
 ## 预览
 
-![App-Deck 控制台总览](docs/images/zh/overview.png)
+![App-Deck 控制台总览](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/zh/overview.png)
 
 | 拓扑图（Markdown + Mermaid v11） | 发版报告（GitHub Release 监听） |
 | :---: | :---: |
-| ![全网设备拓扑图](docs/images/zh/dock-mermaid.png) | ![GitHub 最新更新报告](docs/images/zh/dock-markdown.png) |
+| ![全网设备拓扑图](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/zh/dock-mermaid.png) | ![GitHub 最新更新报告](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/zh/dock-markdown.png) |
 
 | JSON 输出与密钥脱敏 | 参数化表单（文件拖拽 / 数字 / 开关） |
 | :---: | :---: |
-| ![JSON 输出与密钥脱敏](docs/images/zh/dock-json.png) | ![视频压缩参数表单](docs/images/zh/param-modal.png) |
+| ![JSON 输出与密钥脱敏](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/zh/dock-json.png) | ![视频压缩参数表单](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/zh/param-modal.png) |
 
 ---
 
@@ -54,7 +54,7 @@
 
 ## 架构
 
-![App-Deck Architecture](docs/images/architecture.svg)
+![App-Deck Architecture](https://raw.githubusercontent.com/frozentearz/app-deck/main/docs/images/architecture.svg)
 
 ---
 
@@ -63,12 +63,24 @@
 **环境要求**：Node.js `>= 18`；`pm2` 为**可选项**（仅项目内的 `managed` 托管按钮需要，App-Deck 自身不依赖 `pm2`）。
 
 ```bash
+npm i -g app-deck
+app-deck
+```
+
+打开 <http://127.0.0.1:6969> 即可使用。所有个人数据与日志隔离存放在 `~/.app-deck/`（目录权限 `0700`、数据文件 `0600`）。想快速体验全部玩法，可导入 [examples/demo-apps.json](examples/demo-apps.json)（家庭与本机控制、云端与 GitHub 巡检、开发者急救箱、网络与通知中枢）。
+
+> 提示：如需开启「系统托管」长期常驻，请使用 `npm i -g app-deck`（避免使用 `npx` 临时目录）。升级时执行 `npm update -g app-deck` 后重启服务即可。
+
+<details>
+<summary>从源码运行</summary>
+
+```bash
 git clone https://github.com/frozentearz/app-deck.git
 cd app-deck
 npm install && npm start
 ```
 
-打开 <http://127.0.0.1:6969> 即可使用。所有个人数据与日志隔离存放在 `~/.app-deck/`（目录权限 `0700`、数据文件 `0600`）。想快速体验全部玩法，可导入 [examples/demo-apps.json](examples/demo-apps.json)（家庭与本机控制、云端与 GitHub 巡检、开发者急救箱、网络与通知中枢）。
+</details>
 
 ---
 
