@@ -207,6 +207,7 @@ test('Linux systemd user unit uses KillMode=process, Restart=always, and handles
   assert.match(unitText, /KillMode=process/);
   assert.match(unitText, /Restart=always/);
   assert.match(unitText, /APP_DECK_DAEMON=1/);
+  assert.doesNotMatch(unitText, /APP_DECK_UNIT=startup/);
   assert.deepEqual(await svc.status(), {
     daemon: true,
     startup: false,
@@ -222,6 +223,7 @@ test('Linux systemd user unit uses KillMode=process, Restart=always, and handles
   const unitAfterDisable = await readFile(unitPath, 'utf8');
   assert.match(unitAfterDisable, /Restart=no/);
   assert.doesNotMatch(unitAfterDisable, /APP_DECK_DAEMON/);
+  assert.match(unitAfterDisable, /APP_DECK_UNIT=startup/);
 
   // Booted via startup-only unit (active=true, Restart=no) -> status.daemon must be false
   active = true;

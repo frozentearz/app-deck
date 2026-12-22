@@ -191,6 +191,7 @@ ${envLines}
 
   function buildSystemdUnit({ daemon = true } = {}) {
     const svcEnv = buildServiceEnv(daemon);
+    if (!daemon) svcEnv.APP_DECK_UNIT = 'startup';
     const envLines = Object.entries(svcEnv).map(([k, v]) => formatSystemdEnv(k, v)).join('\n');
     const restartBlock = daemon ? 'Restart=always\nRestartSec=2' : 'Restart=no';
     return `[Unit]

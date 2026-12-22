@@ -567,7 +567,7 @@ export function createServer({ store, pm2Path, publicDir = join(__dirname, '..',
             send(res, 200, { enabled: true, already: true, manual: null });
             return;
           }
-          if (process.platform === 'linux' && process.env.INVOCATION_ID) {
+          if (process.platform === 'linux' && process.env.APP_DECK_UNIT === 'startup') {
             // Booted via startup-only systemd unit; flush 200 first before systemctl restart replaces this process
             send(res, 200, { enabled: true, already: false, manual: null });
             afterResponseFlush(res, async () => {
