@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>App-Deck : 控制台与项目台账</title>
-  <link rel="stylesheet" href="style.css?v=2.5">
+  <link rel="stylesheet" href="style.css?v=2.8">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2306b6d4'/><path d='M9 10h14M9 16h9M9 22h14' stroke='%23090a0f' stroke-width='2.5' stroke-linecap='round'/></svg>">
 </head>
 <body>
@@ -37,21 +37,21 @@
           </svg>
           <input type="text" id="searchInput" data-i18n-placeholder="searchPlaceholder" placeholder="搜索项目、命令、路径、端口 (⌘K)" autocomplete="off" spellcheck="false">
           <kbd class="search-kbd">⌘K</kbd>
-          <button id="clearSearchBtn" class="clear-search-btn hidden" title="清空搜索">×</button>
+          <button type="button" id="clearSearchBtn" class="clear-search-btn hidden" data-i18n-title="clearSearch" aria-label="清空搜索" title="清空搜索">×</button>
         </div>
       </div>
 
       <!-- 右侧操作区 -->
       <div class="topbar-actions">
         <!-- 系统引擎状态徽标 -->
-        <button class="engine-pill" id="engineBtn" title="查看系统引擎与守护配置">
+        <button type="button" class="engine-pill" id="engineBtn" aria-expanded="false" aria-controls="enginePopover" data-i18n-title="engineBtnTitle" title="查看系统引擎与守护配置">
           <span class="engine-indicator" id="engineDot"></span>
           <span class="engine-text" id="engineStatusText" data-i18n="engineStatus">系统引擎</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
         </button>
 
         <!-- AI 接入文档 -->
-        <button class="icon-btn ai-btn" id="copyAiUsageBtn" title="复制 AI 接入文档到剪贴板">
+        <button type="button" class="icon-btn ai-btn" id="copyAiUsageBtn" data-i18n-title="copyAiUsageTitle" title="复制 AI 接入文档与 MCP 配置">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
             <polyline points="14 2 14 8 20 8"/>
@@ -63,15 +63,15 @@
         </button>
 
         <!-- 调色板快速切换 -->
-        <div class="theme-picker" title="主题强调色 (Theme Accent)">
-          <span class="theme-dot indigo active" data-theme="indigo" title="Electric Indigo (Linear)"></span>
-          <span class="theme-dot cyan" data-theme="cyan" title="Cyber Cyan (Raycast)"></span>
-          <span class="theme-dot emerald" data-theme="emerald" title="Matrix Emerald"></span>
-          <span class="theme-dot amber" data-theme="amber" title="Sunset Amber"></span>
+        <div class="theme-picker" data-i18n-title="themeAccentTitle" title="主题强调色">
+          <button type="button" class="theme-dot indigo active" data-theme="indigo" aria-label="Electric Indigo" title="Electric Indigo (Linear)"></button>
+          <button type="button" class="theme-dot cyan" data-theme="cyan" aria-label="Cyber Cyan" title="Cyber Cyan (Raycast)"></button>
+          <button type="button" class="theme-dot emerald" data-theme="emerald" aria-label="Matrix Emerald" title="Matrix Emerald"></button>
+          <button type="button" class="theme-dot amber" data-theme="amber" aria-label="Sunset Amber" title="Sunset Amber"></button>
         </div>
 
         <!-- 深浅模式切换 -->
-        <button class="mode-toggle-btn" id="modeToggleBtn" title="切换深色/浅色模式">
+        <button type="button" class="mode-toggle-btn" id="modeToggleBtn" data-i18n-title="toggleModeTitle" aria-label="切换深色/浅色模式" title="切换深色/浅色模式">
           <svg id="modeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <svg id="modeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
@@ -129,7 +129,7 @@
   <div id="overlay" class="overlay hidden"></div>
 
   <!-- 半屏抽屉（表单/详情） -->
-  <aside id="drawer" class="drawer hidden" aria-hidden="true"></aside>
+  <aside id="drawer" role="dialog" aria-modal="true" class="drawer hidden" aria-hidden="true" inert></aside>
 
   <!-- 系统引擎弹层 (Engine Hub Popover) -->
   <div id="enginePopover" class="engine-popover hidden">
@@ -138,7 +138,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span data-i18n="engineTitle">系统引擎与守护配置</span>
       </div>
-      <button class="popover-close-btn" id="closeEnginePopoverBtn">×</button>
+      <button type="button" class="popover-close-btn" id="closeEnginePopoverBtn" data-i18n-title="close" aria-label="关闭">×</button>
     </div>
     <div class="engine-popover-body">
       <p class="engine-desc" data-i18n="engineDesc">管理 App-Deck 本身的服务常驻、崩溃自愈与系统开机自启</p>
@@ -146,7 +146,7 @@
       <div class="engine-item">
         <div class="engine-item-info">
           <div class="engine-item-label" data-i18n="daemon">守护进程</div>
-          <div class="engine-item-sub" data-i18n="daemonSub">由 pm2 守护后台运行，自动重启崩溃进程</div>
+          <div class="engine-item-sub" data-i18n="daemonSub">由系统原生服务托管后台运行，支持崩溃自动重启</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="daemonSwitch">
@@ -157,7 +157,7 @@
       <div class="engine-item">
         <div class="engine-item-info">
           <div class="engine-item-label" data-i18n="startup">开机自启</div>
-          <div class="engine-item-sub" data-i18n="startupSub">开机自动拉起 pm2 与 App-Deck 控制台</div>
+          <div class="engine-item-sub" data-i18n="startupSub">登录系统时自动启动 App-Deck 控制台</div>
         </div>
         <label class="switch">
           <input type="checkbox" id="startupSwitch">
@@ -179,8 +179,8 @@
   </div>
 
   <!-- 底部工作区 Dock (Master-Detail 左右双栏输出与执行记录) -->
-  <div id="dockPanel" class="dock-panel collapsed" aria-hidden="true">
-    <div class="dock-resize-handle" id="dockResizeHandle" title="拖拽调整高度"></div>
+  <div id="dockPanel" class="dock-panel collapsed" aria-hidden="true" inert>
+    <div class="dock-resize-handle" id="dockResizeHandle" data-i18n-title="resizeDockTitle" title="拖拽调整高度"></div>
     <div class="dock-header">
       <div class="dock-meta-title">
         <span class="dock-session-title" id="dockSessionTitle"></span>
@@ -193,15 +193,15 @@
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           <input type="text" id="dockSearchInput" data-i18n-placeholder="filterLogs" placeholder="过滤 (grep)...">
         </div>
-        <button class="icon-btn" id="dockCopyBtn" title="复制输出 (⌘C)">
+        <button type="button" class="icon-btn" id="dockCopyBtn" data-i18n-title="copyOutput" aria-label="复制输出" title="复制输出 (⌘C)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
-        <button class="dock-fullscreen-btn" id="btnFullscreen" title="全屏切换 (快捷键: F)">
+        <button type="button" class="dock-fullscreen-btn" id="btnFullscreen" data-i18n-title="fullscreen" title="全屏切换 (快捷键: F)">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
           <span id="fsText" data-i18n="fullscreen">全屏</span>
           <kbd class="shortcut-kbd" id="fsKbdHint">F</kbd>
         </button>
-        <button class="dock-fullscreen-btn" id="btnCloseDock" title="关闭 Dock (快捷键: Esc)">
+        <button type="button" class="dock-fullscreen-btn" id="btnCloseDock" data-i18n-title="closeEscTitle" title="关闭 (Esc)">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           <span data-i18n="close">关闭</span>
           <kbd class="shortcut-kbd">Esc</kbd>
@@ -214,7 +214,7 @@
       <div class="dock-left-history">
         <div class="dock-left-header">
           <span id="dockLeftTitle" data-i18n="execRecords">执行记录</span>
-          <button class="icon-btn" id="dockClearHistoryBtn" title="清空该项目记录" style="width:22px;height:22px;padding:2px;">
+          <button type="button" class="icon-btn" id="dockClearHistoryBtn" data-i18n-title="clearHistoryTitle" aria-label="清空该项目记录" title="清空该项目记录" style="width:22px;height:22px;padding:2px;">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
           </button>
         </div>
@@ -233,7 +233,7 @@
   </div>
 
   <!-- 统一操作确认弹窗 (Custom Confirm Modal) -->
-  <div id="confirmModal" class="confirm-modal-overlay hidden" aria-hidden="true">
+  <div id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" class="confirm-modal-overlay hidden" aria-hidden="true">
     <div class="confirm-modal-box">
       <div class="confirm-modal-head">
         <div class="confirm-modal-icon-wrap" id="confirmModalIconWrap">
@@ -249,14 +249,14 @@
         </div>
       </div>
       <div class="confirm-modal-actions">
-        <button class="ghost-btn" id="confirmModalCancelBtn">取消</button>
-        <button class="danger-btn" id="confirmModalConfirmBtn">确认</button>
+        <button type="button" class="ghost-btn" id="confirmModalCancelBtn">取消</button>
+        <button type="button" class="danger-btn" id="confirmModalConfirmBtn">确认</button>
       </div>
     </div>
   </div>
 
   <!-- 参数化执行弹窗 (Parameterized Run Modal) -->
-  <div id="paramModal" class="confirm-modal-overlay hidden" aria-hidden="true">
+  <div id="paramModal" role="dialog" aria-modal="true" aria-labelledby="paramModalTitle" class="confirm-modal-overlay hidden" aria-hidden="true">
     <div class="confirm-modal-box param-modal-box">
       <div class="param-modal-head">
         <div class="param-modal-icon-wrap">
@@ -269,9 +269,9 @@
           <h3 class="param-modal-title" id="paramModalTitle" data-i18n="paramModalTitle">执行参数配置</h3>
           <p class="param-modal-desc" id="paramModalDesc" data-i18n="paramModalDesc">配置运行参数并按 Enter 立即执行</p>
         </div>
-        <button class="param-modal-close" id="paramModalCloseBtn" title="关闭 (Esc)">×</button>
+        <button type="button" class="param-modal-close" id="paramModalCloseBtn" data-i18n-title="closeEscTitle" aria-label="关闭" title="关闭 (Esc)">×</button>
       </div>
-      <form id="paramModalForm" class="param-modal-form" onsubmit="return false;">
+      <form id="paramModalForm" class="param-modal-form">
         <div id="paramModalFields" class="param-modal-fields"></div>
         <div class="param-modal-actions">
           <button type="button" class="ghost-btn" id="paramModalResetBtn" data-i18n="resetDefaults">重置默认值</button>
@@ -288,7 +288,7 @@
   </div>
 
   <!-- AI 接入模态框 (AI Agent & Documentation Modal) -->
-  <div id="aiModal" class="confirm-modal-overlay hidden" aria-hidden="true">
+  <div id="aiModal" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle" class="confirm-modal-overlay hidden" aria-hidden="true">
     <div class="confirm-modal-box ai-modal-box">
       <div class="param-modal-head">
         <div class="param-modal-icon-wrap" style="color: #a855f7; border-color: rgba(168, 85, 247, 0.3); background: rgba(168, 85, 247, 0.1);">
@@ -304,7 +304,7 @@
           <h3 class="param-modal-title" id="aiModalTitle" data-i18n="aiModalTitle">AI 智能体与文档接入</h3>
           <p class="param-modal-desc" data-i18n="aiModalMcpDesc">一键将 App-Deck 挂载至 Claude Desktop、Cursor、Antigravity 等智能体</p>
         </div>
-        <button class="param-modal-close" id="aiModalCloseBtn" title="关闭 (Esc)">×</button>
+        <button type="button" class="param-modal-close" id="aiModalCloseBtn" data-i18n-title="closeEscTitle" aria-label="关闭" title="关闭 (Esc)">×</button>
       </div>
 
       <div class="ai-modal-content">
@@ -356,8 +356,7 @@
   <!-- 全局 Toast 提示 -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="vendor/marked.min.js"></script>
-  <script type="module" src="i18n.js?v=2.5"></script>
-  <script type="module" src="app.js?v=2.5"></script>
+  <script src="vendor/marked.min.js?v=15.0.12"></script>
+  <script type="module" src="app.js?v=2.8"></script>
 </body>
 </html>

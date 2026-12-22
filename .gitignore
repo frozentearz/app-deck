@@ -19,8 +19,18 @@ Thumbs.db
 # screenshots / artifacts
 public/*.png
 
+# secrets & test artifacts
+.env
+.env.*
+*.pem
+*.key
+coverage/
+__pycache__/
+*.pyc
+
 # agent & editor configs
 .agents/
 .opencode/
+.claude/
 
 

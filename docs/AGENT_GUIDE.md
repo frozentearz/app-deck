@@ -169,7 +169,7 @@ flowchart LR
 - 全部接口以 JSON 返回，`Content-Type: application/json`
 - 成功返回 HTTP `2xx`；失败返回 `4xx/5xx`，错误体为 `{ "error": "描述" }`
 - **所有写接口均为幂等**：按 `appId` / `buttonId` 覆盖写入，重复调用不会报错、不会产生重复数据
-- 端口固定 `6969`，修改需调整源码常量
+- 默认绑定 `127.0.0.1:6969`，支持通过环境变量 `APP_DECK_HOST` / `APP_DECK_PORT` / `APP_DECK_DATA_DIR` 覆盖
 
 ---
 
@@ -199,7 +199,7 @@ flowchart LR
 | `url` | string | ❌ | 项目访问地址（用于「进入/打开」类按钮） |
 | `port` | number | ❌ | 服务端口（用于运行状态探活） |
 | `pinned` | boolean | ❌ | 是否置顶（置顶项目排在前面） |
-| `buttons` | Button[] | ✅ | 按钮列表 |
+| `buttons` | Button[] | ❌ | 按钮列表（缺省为 `[]`） |
 
 ### Button（按钮）
 
@@ -235,8 +235,8 @@ flowchart LR
 |---|---|---|---|
 | `id` | string | ✅ | 按钮唯一标识（app 内唯一），不可变 |
 | `label` | string | ✅ | 显示名称 |
-| `type` | string | ✅ | `managed` = pm2 托管（守护/自启/崩溃重启）；`exec` = 一次性执行 |
-| `command` | string | ❌ | 执行的 shell 命令（支持通过 `{{param_name}}` 引用动态参数） |
+| `type` | string | ✅ | `managed` = pm2 后台常驻托管（按需启停，`--no-autorestart`）；`exec` = 一次性执行 |
+| `command` | string | ❌ | 执行的 shell 命令（支持 `{{param_name}}` 模板替换与 `"$PARAM_<NAME>"` 环境变量引用） |
 | `cwd` | string | ❌ | 工作目录，缺省继承 `app.dir` |
 | `shell` | boolean | ❌ | 是否经 shell 执行（默认 `true`） |
 | `outputFormat` | string | ❌ | 输出渲染格式：`text`（默认文本/ANSI）、`json`（JSON 语法树）、`markdown`（Markdown 与 Mermaid 图表） |
@@ -258,7 +258,7 @@ flowchart LR
 
 | 场景 | type | 按钮设计 | 示例命令 |
 |---|---|---|---|
-| 常驻 Web 服务 / API / Dev Server（需守护、崩溃自愈、开机自启） | `managed` | **单一启停入口**（运行中按钮自动显示为停止） | `npm run dev`、`.venv/bin/python app.py` |
+| 常驻 Web 服务 / API / Dev Server（需要 pm2 常驻托管与一键启停） | `managed` | **单一启停入口**（运行中按钮自动显示为停止） | `npm run dev`、`.venv/bin/python app.py` |
 | 一次性任务：初始化依赖 / 编译构建 / 数据备份 / 探活 / 拓扑 | `exec` | 单次执行脚本，运行后正常退出 | `pip install -r requirements.txt`、`npm run build` |
 
 > ⚠️ **pm2 托管 (`managed`) 三大铁律（必须严格遵守）**：
@@ -266,11 +266,11 @@ flowchart LR
 > 2. **前台阻塞，严禁 `&`、`nohup` 与手工重定向**：命令必须是**前台运行**（如 `python -m uvicorn ...`）。**严禁在命令末尾添加 `&`、`nohup` 或 `> /tmp/... 2>&1 &`**。如果加了 `&`，主进程将瞬间脱离退出，导致 pm2 误判为 `stopped` 产生假死脱节，而子进程沦为系统孤儿。
 > 3. **传统单次脚本才使用独立多按钮**：只有类似 Tomcat（`bin/catalina.sh start` / `stop`）这种本身就是非阻塞单次脚本的工具，才全部使用 `exec` 类型并拆分 start 与 stop。
 
-> 注意：**不要**把一次性命令设为 `managed`（pm2 会把正常退出当作崩溃而反复拉起）。
+> 注意：**不要**把一次性命令设为 `managed`（`managed` 用于长期驻留服务）。
 
 ### 4.2 动态参数传参与零交互铁律
 
-1. **动态参数插值**：声明 `params` 后，执行命令时可通过 `POST .../run` Body 携带 `{ "params": { "query": "hello" } }`，底层自动完成 `{{query}}` 模板替换与 `PARAM_QUERY` 环境变量注入；
+1. **动态参数插值与注入**：声明 `params` 后，执行命令时可通过 `POST .../run` Body 携带 `{ "params": { "query": "hello" } }`。底层会完成环境变量 `"$PARAM_<KEY>"` 注入与 `{{key}}` 模板原始字符串替换——注意 `{{key}}` 不做 shell 转义，**若参数可能来自不可信用户输入，请在命令中使用 `"$PARAM_<KEY>"` 而非 `{{key}}`**；
 2. **零交互式提示 (Non-Interactive)**：命令执行过程中不能要求终端交互输入（如 `read -p`、交互式 `sudo` 密码输入、`npm init` 问答等），需配置 `-y`、`--non-interactive` 或以免密方式执行。
 
 ### 4.3 按钮命令支持的 4 种脚本形态
@@ -305,9 +305,10 @@ flowchart LR
 | GET | `/api/apps` | 列出全部项目 |
 | GET | `/api/apps/:appId` | 获取单个项目 |
 | PUT | `/api/apps/:appId` | **创建 / 覆盖**项目（幂等 upsert，AI 主用） |
-| POST | `/api/apps` | 创建项目（`id` 由服务端生成，UI 用） |
+| POST | `/api/apps` | 创建项目（支持传入合法 `id` 或省略由服务端自动生成，仅保留字 `status` 禁用） |
 | PATCH | `/api/apps/:appId` | 局部更新（支持修改置顶状态 `{ "pinned": true }`） |
 | DELETE | `/api/apps/:appId` | 删除项目（同时停止托管进程） |
+| GET | `/api/apps/status` | **批量探活**所有已配置端口的项目状态（`{ "statuses": { ... } }`） |
 
 ### 5.2 按钮 CRUD
 
@@ -332,15 +333,15 @@ flowchart LR
 | DELETE | `/api/apps/:appId/buttons/:buttonId/logs` | **清空指定按钮的所有执行记录** |
 | DELETE | `/api/apps/:appId/buttons/:buttonId/logs/:runId` | **删除某条特定的执行记录** |
 | GET | `/api/apps/:appId/status` | 项目运行状态探活（TCP 端口探测，无缓存） |
-| GET | `/api/apps/:appId/logs` | 项目级执行记录（合并所有按钮历史，带按钮 label） |
+| GET | `/api/apps/:appId/logs` | 项目级执行记录（支持 `?limit=N`，合并所有按钮历史，带按钮 label） |
 | DELETE | `/api/apps/:appId/logs` | **清空项目的所有执行记录** |
 | DELETE | `/api/apps/:appId/logs/:runId` | **删除某条特定的执行记录** |
 
 **项目探活响应**：`{ "online": true|false|null }`。有 `port` 时真实 TCP 连接探测；无 port 返回 `null`。
 
-**项目级执行记录响应**：`{ "entries": [ { ...历史条目, "label": "按钮名" } ] }`，按时间倒序（最新在前）。
+**项目级执行记录响应**：`{ "entries": [ { ...历史条目, "label": "按钮名" } ], "total": 数量 }`，按时间倒序（最新在前）。
 
-**run 响应**：`202 { "state": "running", "runId": 1 }`。执行结果不在此响应中，通过 `logs` 接口查询（历史记录持久化，刷新不丢）。
+**run 响应**：`202 { "state": "running", "runId": "r..." }`。执行结果不在此响应中，通过 `logs` 接口查询（历史记录持久化，刷新不丢）。
 
 **status 响应**：`{ "state": "idle|running", "startedAt": 时间戳|null, "lastResult": { "exitCode", "success", "killed", "finishedAt" }|null }`
 
@@ -368,15 +369,16 @@ flowchart LR
 | GET | `/api/agent-guide` | 获取本 AI 接入指南文档（别名 `/api/aiusage`） |
 | GET | `/api/export` | 导出全部配置（备份 / 迁移） |
 | POST | `/api/import` | 导入配置（覆盖） |
-| GET | `/api/system/status` | 守护/自启状态：`{ daemon, startup, pm2Installed }` |
-| POST | `/api/system/daemon` | 开关 app-deck 自身守护（body `{ "enabled": true / false }`） |
+| GET | `/api/system/status` | 守护/自启状态：`{ daemon, startup, backend, supported, pm2Installed }` |
+| GET | `/api/system/mcp-config` | 动态生成适配当前端口/路径的 MCP `stdioConfig` 与 `sseConfig` |
+| POST | `/api/system/daemon` | 开关 app-deck 自身系统原生守护（body `{ "enabled": true / false }`） |
 | POST | `/api/system/startup` | 开关开机自启（body `{ "enabled": true / false }`） |
 
 **守护/自启说明**：
 
-- `POST /api/system/daemon` 开启时：pm2 拉起 app-deck 后，当前进程自动退出（避免端口冲突）；关闭时：先返回响应，稍后停止 pm2 进程
-- `POST /api/system/startup` 在 macOS/Linux 上 `pm2 startup` 需要 sudo，接口返回 `{ "enabled": true, "manual": "sudo env PATH=... pm2 startup ..." }`，需人工在终端执行该命令；Windows 走 `pm2-windows-startup`
-- pm2 未安装时守护/自启接口返回 503，`pm2Installed` 为 false
+- App-Deck 自身不再依赖 `pm2`，直接通过操作系统用户级原生服务托管（macOS `launchd`、Linux `systemd --user`、Windows `schtasks`），`pm2Installed` 仅反映项目内 `managed` 按钮所需的 `pm2` 可用性
+- `POST /api/system/daemon` 开启时：由 OS 原生服务拉起 app-deck（macOS/Linux 带 `KeepAlive`/`Restart=always` 保活），当前临时进程自动退出释放端口；关闭时：若当前正由系统服务托管，会先拉起独立进程接棒端口，再卸载/停止系统服务
+- `POST /api/system/startup` 在 macOS 上写入用户级 LaunchAgent（`~/Library/LaunchAgents`），Linux 上调用 `systemctl --user enable/disable`（若无用户总线则返回 `manual` 手动命令），Windows 上写入用户级计划任务 XML（无黑框、取消 72h 超时限制）
 
 ---
 
@@ -435,17 +437,13 @@ curl -X PUT http://localhost:6969/api/apps/tomcat/buttons/api-status   -H 'Conte
   }'
 
 # 注册 Markdown / Mermaid 架构图生成按钮
-curl -X PUT http://localhost:6969/api/apps/tomcat/buttons/arch-diagram   -H 'Content-Type: application/json'   -d '{
+curl -X PUT http://localhost:6969/api/apps/tomcat/buttons/arch-diagram \
+  -H 'Content-Type: application/json' \
+  -d '{
     "label": "查看微服务架构",
     "type": "exec",
     "outputFormat": "markdown",
-    "command": "echo "# 微服务拓扑
-
-\`\`\`mermaid
-flowchart LR
-  Gateway --> Auth
-  Gateway --> Order
-\`\`\`""
+    "command": "printf \"%s\n\" \"# 微服务拓扑\" \"\" \"\`\`\`mermaid\" \"flowchart LR\" \"  Gateway --> Auth\" \"  Gateway --> Order\" \"\`\`\`\""
   }'
 ```
 

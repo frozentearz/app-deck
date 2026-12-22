@@ -17,13 +17,13 @@
 - **一屏尽览**：打开 `http://localhost:6969` 即见所有项目、端口状态与快捷按钮。
 - **底部输出面板**：支持多模态（📄 文本 / {} JSON 树 / 📋 Markdown）即时渲染、内容 Grep 过滤搜索与 SSE 实时推流。
 - **双模执行**：
-  - **托管按钮 (pm2)**：交由 pm2 守护，支持崩溃自动拉起与后台常驻。
+  - **托管按钮 (pm2)**：交由 pm2 后台按需常驻守护（`--no-autorestart`，由控制台手动/API 启停，支持系统开机自启拉起）。
   - **执行按钮 (exec)**：直接执行一次性脚本，秒级捕获输出、退出码与历史日志。
 - **服务探活**：真实 TCP 连接实时探活，端口通畅即亮起翡翠绿呼吸灯，在线/离线一目了然。
 - **支持网页实时修改按钮的脚本**：在网页端随时点击编辑修改按钮的执行脚本（例如将 `tail -1 logs/catalina.log` 秒级调整为 `tail -10 logs/catalina.log`），保存即时持久化生效，无需重启服务或改配置文件。
 - **项目置顶**：常用项目一键置顶（Pinned），多项目置顶按时间智能排序。
 - **按钮级多模态渲染**：支持按钮声明 `outputFormat`，Dock 自动呈现 **JSON 折叠语法树**、**Markdown 图文** 与 **内置离线 Mermaid v11 高清架构图（支持流程图与 architecture-beta 系统大盘）**。
-- **多形态参数化按钮 (Typed Params)**：支持按钮定义动态参数（文件拖拽解析、密码掩码、数字校验、开关），双轨支持 `{{key}}` 命令模板安全插值与 `PARAM_<KEY>` 环境变量自动注入。
+- **多形态参数化按钮 (Typed Params)**：支持按钮定义动态参数（文件拖拽解析、密码掩码、数字校验、开关），双轨支持 `{{key}}` 命令模板原始替换（请仅用于受信任参数）与 `"$PARAM_<KEY>"` 环境变量自动注入（推荐用于非受信任输入）。
 - **内置原生 MCP Server (Model Context Protocol)**：自带标准 MCP 服务，支持 stdio 与 HTTP/SSE 双通道，无缝接入 Claude Desktop、Cursor、Antigravity、OpenCode 等 AI Agent，支持资源秒级预热（`appdeck://apps`、`appdeck://guide`）。
 - **AI 自动化接入与跨 Agent 运维**：人类与 AI 共享一套项目运维资产，换用任何新 Agent 均可一键接管，杜绝脚本散落。
 
@@ -46,7 +46,7 @@
 | **执行记录管理** | 精确时间戳（月-日 时:分:秒），支持网页端单条记录精准删除与项目历史一键清空 |
 | **修改按钮脚本** | 支持网页实时修改按钮的脚本与参数，内置 4 种脚本形态（单行/复合/内联 Python/内联 Bash）一键填入模板 |
 | **端口探活** | 配置端口后增量并发 TCP 探活，一体化状态胶囊秒级感知 |
-| **双模按钮** | 托管（pm2 守护/自启/崩溃自愈）与执行（单次脚本/输出捕获/取消）|
+| **双模按钮** | 托管（pm2 后台按需常驻/启停）与执行（单次脚本/输出捕获/取消）|
 | **全局检索** | 支持快捷键 `⌘K` / `Ctrl+K` 模糊搜索项目名、ID、路径、端口与命令 |
 | **响应式布局** | 深度适配移动端（手机）、平板与桌面大屏，卡片流式折行排版，Dock 自适应分栏 |
 | **完整 i18n 国际化** | 100% 双语支持（默认中文，支持一键切换英文），词条全量对齐覆盖 |
@@ -135,24 +135,19 @@ npm start
 
 ## 生产运行与后台守护
 
-### 日常推荐运行（pm2 常驻守护）
+### 日常推荐运行（OS 原生服务常驻保活）
 
 ```bash
 cd app-deck
-pm2 start src/index.js --name app-deck   # 启动并由 pm2 守护
-pm2 save                                  # 固化进程配置
+npm start
 ```
 
-服务启动后，在 App-Deck 界面右上角「系统引擎」菜单中即可直接可视化开关「守护进程」与「开机自启」，无需手动敲命令。
+服务启动后，在 App-Deck 界面右上角「系统引擎」菜单中即可直接可视化开关「守护进程」与「开机自启」：
+- **macOS**：用户级 `LaunchAgent`（`com.app-deck.server`，支持 `KeepAlive` 崩溃自动重启，免 `sudo`）
+- **Linux**：用户级 `systemd --user`（`app-deck.service`，支持 `Restart=always`）
+- **Windows**：用户级计划任务（`AppDeck` 登录自启与后台静默运行）
 
-### 常用管理命令
-
-```bash
-pm2 status app-deck            # 查看服务运行状态
-pm2 logs app-deck              # 查看控制台日志
-pm2 restart app-deck           # 重启服务
-pm2 stop app-deck              # 停止服务
-```
+> 项目内的 `managed` 类型托管按钮继续使用 `pm2` 守护；App-Deck 启动时若检测到 `pm2` 存在已保存快照（`dump.pm2`）且当前未运行，会顺带自动恢复托管服务。
 
 ---
 
@@ -163,18 +158,26 @@ app-deck/
 ├── src/            # 后端核心源码
 │   ├── index.js    # HTTP API 服务入口与路由调度
 │   ├── mcp.js      # 内置 MCP Server (Tools 与 Resources 资源预热)
+│   ├── shared.js   # 前后端共用校验、参数解析、日志聚合与网络辅助函数
 │   ├── store.js    # JSON 数据持久化引擎
 │   ├── executor.js # 跨平台 Subprocess 执行器 (含 Buffer 解码与 SSE 事件源)
-│   └── pm2.js      # pm2 CLI 守护进程集成封装
+│   ├── service.js  # 跨平台 OS 原生服务托管 (launchd / systemd / schtasks)
+│   └── pm2.js      # pm2 CLI 托管按钮集成封装
 ├── public/         # 前端单页应用 (SPA)
 │   ├── index.html  # 页面骨架
 │   ├── style.css   # 现代化 Obsidian 深浅主题样式 (响应式适配)
+│   ├── sanitize.js # 前端 XSS 净化、URL 白名单与参数脱敏校验工具
 │   ├── app.js      # 客户端交互、探活、多模输出渲染与流式监听
 │   └── i18n.js     # 中英双语国际化字典
 ├── test/           # 自动化测试用例 (node:test)
-│   ├── api.test.js # REST API 与执行器集成测试
-│   ├── mcp.test.js # MCP Server (stdio & SSE & Resources) 测试
-│   └── pm2.test.js # pm2 进程管理集成测试
+│   ├── api.test.js             # REST API、安全边界与生命周期集成测试
+│   ├── executor.test.js        # 子进程执行器、编码与超时强杀测试
+│   ├── frontend.test.js        # 前端净化、i18n 与样式合约测试
+│   ├── mcp.test.js             # MCP Server (stdio & SSE & Resources) 测试
+│   ├── pm2.test.js             # pm2 进程管理集成测试
+│   ├── service.test.js         # OS 原生常驻与开机自启服务单元测试
+│   ├── runtime-scripts.test.js # 小爱网关与微信推送脚本单测
+│   └── store.test.js           # 存储并发队列与权限单元测试
 ├── docs/           # 项目文档与资源
 │   ├── images/     # UI 界面预览截图
 │   └── AGENT_GUIDE.md # AI Agent 接入规范与 API / MCP 完整参考
@@ -188,7 +191,7 @@ app-deck/
 项目内置完整的端到端与单元测试套件：
 
 ```bash
-npm test            # 运行全部 66 项自动化测试用例 (node --test)
+npm test            # 运行全部自动化测试用例 (node --test)
 ```
 
 ---

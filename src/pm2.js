@@ -1,14 +1,16 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
+import { escapeXml } from './shared.js';
 
 const PM2_NAME = 'app-deck';
 
 function runCli(pm2Path, args, { timeoutMs = 20000, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(pm2Path, args, { shell: false, env });
+    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(pm2Path) || (process.platform === 'win32' && pm2Path === 'pm2');
+    const child = spawn(pm2Path, args, { shell: useShell, env });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -19,13 +21,32 @@ function runCli(pm2Path, args, { timeoutMs = 20000, env = process.env } = {}) {
     child.stderr.on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       clearTimeout(timer);
-      reject(new Error(`pm2 not available: ${err.message}`));
+      reject(new Error(`command failed (${pm2Path}): ${err.message}`));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr });
+      if (code === 0) {
+        resolve({ code, stdout, stderr });
+      } else {
+        reject(new Error(stderr.trim() || stdout.trim() || `${pm2Path} exited with code ${code}`));
+      }
     });
   });
+}
+
+export function extractPm2Status(list, name) {
+  const procs = (Array.isArray(list) ? list : []).filter((p) => p.name === name);
+  if (procs.length === 0) return { online: false, exists: false, restarts: 0, uptime: null, name };
+  const onlineProc = procs.find((p) => p.pm2_env?.status === 'online');
+  const proc = onlineProc || procs[procs.length - 1];
+  const online = proc.pm2_env?.status === 'online';
+  return {
+    online,
+    exists: true,
+    restarts: proc.pm2_env?.restart_time ?? 0,
+    uptime: online ? (proc.pm2_env?.pm_uptime ?? null) : null,
+    name,
+  };
 }
 
 export class Pm2 {
@@ -66,10 +87,15 @@ export class Pm2 {
     await this._spawn(['save']);
   }
 
+  async resurrect() {
+    await this._spawn(['resurrect']);
+  }
+
   async list() {
     const { stdout } = await this._spawn(['jlist']);
     try {
-      return JSON.parse(stdout);
+      const parsed = JSON.parse(stdout);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
@@ -77,17 +103,7 @@ export class Pm2 {
 
   async status(name) {
     const list = await this.list();
-    const procs = list.filter((p) => p.name === name);
-    if (procs.length === 0) return { online: false, restarts: 0, name };
-    const onlineProc = procs.find((p) => p.pm2_env?.status === 'online');
-    const proc = onlineProc || procs[procs.length - 1];
-    const online = proc.pm2_env?.status === 'online';
-    return {
-      online,
-      restarts: proc.pm2_env?.restart_time ?? 0,
-      uptime: online ? (proc.pm2_env?.pm_uptime ?? null) : null,
-      name,
-    };
+    return extractPm2Status(list, name);
   }
 
   async startup() {
@@ -119,25 +135,24 @@ export class Pm2 {
 <plist version="1.0">
   <dict>
     <key>Label</key>
-    <string>pm2.${user}</string>
+    <string>pm2.${escapeXml(user)}</string>
     <key>UserName</key>
-    <string>${user}</string>
+    <string>${escapeXml(user)}</string>
     <key>KeepAlive</key>
     <false/>
     <key>ProgramArguments</key>
     <array>
-      <string>/bin/sh</string>
-      <string>-c</string>
-      <string>${pm2Bin} resurrect</string>
+      <string>${escapeXml(pm2Bin)}</string>
+      <string>resurrect</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>${process.env.PATH}</string>
+      <string>${escapeXml(process.env.PATH || '')}</string>
       <key>PM2_HOME</key>
-      <string>${home}/.pm2</string>
+      <string>${escapeXml(home)}/.pm2</string>
     </dict>
   </dict>
 </plist>
@@ -165,8 +180,12 @@ export class Pm2 {
 
   async _resolvePm2Bin() {
     if (this.pm2Path !== 'pm2') return this.pm2Path;
-    const { stdout } = await runCli('/usr/bin/which', ['pm2']);
-    return stdout.trim() || 'pm2';
+    try {
+      const { stdout } = await runCli('/usr/bin/which', ['pm2']);
+      return stdout.trim() || 'pm2';
+    } catch {
+      return 'pm2';
+    }
   }
 
   startupStatus({ home = homedir(), user = userInfo().username, platform = process.platform } = {}) {
@@ -175,6 +194,33 @@ export class Pm2 {
     }
     return false;
   }
+}
+
+/** Restore saved non-app-deck PM2 processes on boot only when PM2 has no active entries. */
+export async function restoreManagedFromDump({
+  pm2 = new Pm2(),
+  pm2Home = process.env.PM2_HOME || join(homedir(), '.pm2'),
+} = {}) {
+  const dumpPath = join(pm2Home, 'dump.pm2');
+  if (!existsSync(dumpPath)) return { restored: false, reason: 'no-dump' };
+  let entries;
+  try {
+    entries = JSON.parse(await readFile(dumpPath, 'utf8'));
+  } catch {
+    return { restored: false, reason: 'invalid-dump' };
+  }
+  if (!Array.isArray(entries)) return { restored: false, reason: 'invalid-dump' };
+  const otherEntries = entries.filter((p) => p && typeof p.name === 'string' && p.name !== PM2_NAME);
+  if (otherEntries.length === 0) return { restored: false, reason: 'no-managed-entries' };
+  if (!(await pm2.isInstalled().catch(() => false))) return { restored: false, reason: 'pm2-missing' };
+  const current = await pm2.list().catch(() => []);
+  if (current.length > 0) return { restored: false, reason: 'already-populated' };
+  await pm2.resurrect();
+  if (entries.some((p) => p?.name === PM2_NAME)) {
+    await pm2.delete(PM2_NAME).catch(() => {});
+    await pm2.save().catch(() => {});
+  }
+  return { restored: true, count: otherEntries.length };
 }
 
 export { PM2_NAME };

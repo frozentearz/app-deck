@@ -1,18 +1,141 @@
-import { t, setLang, initI18n, currentLang } from './i18n.js';
+import { t, setLang, initI18n, currentLang } from './i18n.js?v=2.8';
+import {
+  escapeHtml,
+  safeHttpUrl,
+  renderSafeHtml,
+  sanitizeSvgElement,
+  parseBooleanParam,
+  validatePortInput,
+  redactSecretParams,
+  maskSecretParams,
+  formatJsonHtml,
+} from './sanitize.js?v=2.8';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 
+const UNSAFE_PARAM_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
 const state = {
   apps: [],
   appStatus: {}, // Map of appId -> boolean | null (port alive status)
+  latestActivity: {}, // Map of appId -> latest log entry | null
   searchQuery: '',
   system: { daemon: false, startup: false, pm2Installed: false },
-  expandedLogs: new Set(), // Set of appIds with expanded log trays
-  expandedLogRows: new Set(), // Set of logEntryId with expanded output
   loading: true,
   pollTimer: null,
 };
+
+function closeTransientMenus({ exceptDropdown = null, keepPopover = false } = {}) {
+  document.querySelectorAll('.card-dropdown-menu').forEach((m) => {
+    if (m !== exceptDropdown) m.classList.add('hidden');
+  });
+  document.querySelectorAll('.more-trigger-btn[aria-expanded="true"]').forEach((btn) => {
+    const wrap = btn.closest('.card-more-wrap');
+    if (!exceptDropdown || !wrap?.contains(exceptDropdown)) {
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  document.querySelectorAll('.card.menu-open').forEach((card) => {
+    if (!exceptDropdown || !card.contains(exceptDropdown)) {
+      card.classList.remove('menu-open');
+    }
+  });
+  if (!keepPopover) {
+    const pop = $('#enginePopover');
+    pop?.classList.add('hidden');
+    pop?.setAttribute('aria-hidden', 'true');
+    $('#engineBtn')?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function setBackgroundInert(isInert) {
+  const topbar = $('header.topbar');
+  const main = $('main.container');
+  const dock = $('#dockPanel');
+  if (topbar) topbar.inert = isInert;
+  if (main) main.inert = isInert;
+  if (dock && !dock.classList.contains('collapsed')) {
+    dock.inert = isInert;
+  }
+}
+
+function syncBackgroundInert() {
+  const topModalOpen = Boolean(
+    !$('#confirmModal')?.classList.contains('hidden') ||
+    !$('#paramModal')?.classList.contains('hidden') ||
+    !$('#aiModal')?.classList.contains('hidden')
+  );
+  const modalOpen = Boolean(drawerCleanup || topModalOpen);
+  setBackgroundInert(modalOpen);
+  const drawer = $('#drawer');
+  if (drawer) {
+    drawer.inert = Boolean(!drawerCleanup || topModalOpen);
+  }
+  const pop = $('#enginePopover');
+  if (pop) {
+    pop.inert = modalOpen;
+  }
+}
+
+function trapFocusInContainer(container, e) {
+  if (e.key !== 'Tab' || !container) return;
+  const focusables = Array.from(
+    container.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!container.contains(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+let elapsedTickerId = null;
+function updateAllElapsedTimers() {
+  if (typeof document === 'undefined' || document.hidden) return;
+  const timers = document.querySelectorAll('.btn-trigger.is-running .elapsed-timer[data-started-at]');
+  if (timers.length === 0) {
+    clearInterval(elapsedTickerId);
+    elapsedTickerId = null;
+    return;
+  }
+  const now = Date.now();
+  timers.forEach((el) => {
+    const startTs = Number(el.dataset.startedAt);
+    if (Number.isFinite(startTs) && startTs > 0) {
+      el.textContent = `${Math.max(0, (now - startTs) / 1000).toFixed(1)}s`;
+    }
+  });
+}
+
+function ensureElapsedTicker() {
+  updateAllElapsedTimers();
+  if (!elapsedTickerId && document.querySelector('.btn-trigger.is-running .elapsed-timer[data-started-at]')) {
+    elapsedTickerId = setInterval(updateAllElapsedTimers, 500);
+  }
+}
+
+function makeKeyboardActivatable(el, handler) {
+  el.setAttribute('role', 'button');
+  el.tabIndex = 0;
+  el.addEventListener('keydown', (e) => {
+    if (e.target !== el && e.target.closest('button, a, input, select, textarea')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handler(e);
+    }
+  });
+}
 
 initI18n();
 
@@ -92,14 +215,71 @@ function formatRelativeDir(dir) {
    Data Fetching & Polling
    ========================================================================== */
 
-async function loadApps() {
+const pendingActivityFetches = new Set();
+async function fetchLatestActivity(appId) {
+  if (pendingActivityFetches.has(appId)) return;
+  pendingActivityFetches.add(appId);
   try {
-    state.apps = await api('/api/apps');
+    const res = await api(`/api/apps/${encodeURIComponent(appId)}/logs?limit=1`);
+    const latest = res.entries?.[0] ?? null;
+    state.latestActivity[appId] = latest;
+    updateCardActivityStripDOM(appId, latest);
+  } catch {
+  } finally {
+    pendingActivityFetches.delete(appId);
+  }
+}
+
+function updateCardActivityStripDOM(appId, latest) {
+  const card = document.querySelector(`.card[data-app-id="${CSS.escape(appId)}"]`);
+  if (!card) return;
+  const tag = card.querySelector('.activity-tag');
+  const time = card.querySelector('.activity-time');
+  const text = card.querySelector('.activity-text');
+  if (!tag || !time || !text) return;
+
+  if (!latest) {
+    tag.className = 'activity-tag hidden';
+    tag.textContent = '';
+    time.textContent = '';
+    text.textContent = t('noHistory');
+    return;
+  }
+  if (latest.killed) {
+    tag.className = 'activity-tag fail';
+    tag.textContent = t('killed');
+  } else if (latest.success || (latest.exitCode === 0 && latest.success !== false)) {
+    tag.className = 'activity-tag ok';
+    tag.textContent = '✓ 0';
+  } else {
+    tag.className = 'activity-tag fail';
+    tag.textContent = `✗ ${latest.exitCode ?? 1}`;
+  }
+  time.textContent = formatDateTime(latest.startedAt);
+  text.textContent = `${latest.label || ''}: ${latest.summary || t('doneStatus')}`;
+}
+
+let loadAppsGen = 0;
+async function loadApps() {
+  const myGen = ++loadAppsGen;
+  try {
+    const apps = await api('/api/apps');
+    if (myGen !== loadAppsGen) return;
+    state.apps = apps;
+    const validIds = new Set(state.apps.map((a) => a.id));
+    for (const id of Object.keys(state.appStatus)) {
+      if (!validIds.has(id)) delete state.appStatus[id];
+    }
+    for (const id of Object.keys(state.latestActivity)) {
+      if (!validIds.has(id)) delete state.latestActivity[id];
+    }
     state.loading = false;
     render();
     updateGlobalStats();
     probeAllAppsStatus().then(updateGlobalStats);
+    Promise.allSettled(state.apps.map((a) => fetchLatestActivity(a.id)));
   } catch (err) {
+    if (myGen !== loadAppsGen) return;
     state.loading = false;
     toast(t('requestFailed') + err.message, { error: true });
   }
@@ -115,48 +295,87 @@ async function loadSystem() {
   }
 }
 
+let bgRefreshPromise = null;
 async function refreshAppStatusBackground() {
   if (document.hidden) return;
-  await probeAllAppsStatus();
-  await syncRunningButtonsStatus();
-  updateGlobalStats();
+  if (bgRefreshPromise) return bgRefreshPromise;
+  bgRefreshPromise = (async () => {
+    try {
+      await probeAllAppsStatus();
+      await syncRunningButtonsStatus();
+      updateGlobalStats();
+    } finally {
+      bgRefreshPromise = null;
+    }
+  })();
+  return bgRefreshPromise;
 }
 
-/** 兜底自愈：同步所有处于 running 状态的按钮真实后端状态 */
+/** 兜底自愈：同步所有处于 running 状态的按钮及托管服务真实后端状态 */
 async function syncRunningButtonsStatus() {
-  const runningButtons = [];
+  const buttonsToSync = [];
   for (const app of state.apps) {
     for (const b of (app.buttons || [])) {
-      if (b.state === 'running' && b.type === 'exec') {
-        runningButtons.push({ app, button: b });
+      if (b.state === 'running' || b.type === 'managed') {
+        buttonsToSync.push({ app, button: b });
       }
     }
   }
-  if (runningButtons.length === 0) return;
+  if (buttonsToSync.length === 0) return;
 
+  let changed = false;
   await Promise.allSettled(
-    runningButtons.map(async ({ app, button }) => {
+    buttonsToSync.map(async ({ app, button }) => {
       try {
         const res = await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/status`);
-        if (res.state === 'idle') {
-          button.state = 'idle';
-          button.startedAt = null;
-          const runKey = `${app.id}/${button.id}`;
-          if (activeRunStreams.has(runKey)) {
-            try { activeRunStreams.get(runKey).close(); } catch {}
-            activeRunStreams.delete(runKey);
+        if (res.state !== button.state) {
+          button.state = res.state;
+          button.startedAt = res.state === 'running' ? (res.startedAt || Date.now()) : null;
+          changed = true;
+          if (res.state === 'idle' && button.type === 'exec') {
+            const runKey = `${app.id}/${button.id}`;
+            if (activeRunStreams.has(runKey)) {
+              try { activeRunStreams.get(runKey).close(); } catch {}
+              activeRunStreams.delete(runKey);
+            }
+            const liveItem = activeLiveItems.get(runKey);
+            if (liveItem) {
+              liveItem.running = false;
+              liveItem.exitCode = res.lastResult?.exitCode ?? null;
+              liveItem.success = res.lastResult?.success ?? false;
+              liveItem.killed = res.lastResult?.killed ?? false;
+              if (!liveItem.output) {
+                try {
+                  const logRes = await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/logs?limit=1`);
+                  const full = logRes.entries?.[0];
+                  if (full?.output) liveItem.output = String(full.output).slice(-MAX_LIVE_OUTPUT);
+                } catch {}
+              }
+              activeLiveItems.delete(runKey);
+              if (dockState.appId === app.id) {
+                renderDockHistoryList();
+                if (dockState.selectedId === liveItem.id) renderDockOutput();
+              }
+            }
+            fetchLatestActivity(app.id);
           }
-          updateCardsTelemetry();
-          loadApps();
         }
       } catch {}
     })
   );
+  if (changed) {
+    updateCardsTelemetry();
+  }
 }
 
 /** 探活所有配置了端口的项目（TCP 真实探活，优先走批量接口） */
 async function probeAllAppsStatus() {
   const targets = state.apps.filter((a) => a.port);
+  for (const app of state.apps) {
+    if (!app.port && app.id in state.appStatus) {
+      delete state.appStatus[app.id];
+    }
+  }
   if (targets.length === 0) return;
   try {
     const res = await api('/api/apps/status');
@@ -182,23 +401,25 @@ async function probeAllAppsStatus() {
 }
 
 function updateAppProbeUI(appId, online) {
-  const chip = document.querySelector(`.status-chip[data-probe-id="${appId}"]`);
-  if (!chip) return;
-  const ping = chip.querySelector('.status-ping');
-  const text = chip.querySelector('.status-state-text');
+  const chips = document.querySelectorAll(`.status-chip[data-probe-id="${CSS.escape(appId)}"]`);
+  if (chips.length === 0) return;
   const isOnline = online === true;
   const isOffline = online === false;
 
-  chip.classList.toggle('is-online', isOnline);
-  chip.classList.toggle('is-offline', isOffline);
+  chips.forEach((chip) => {
+    const ping = chip.querySelector('.status-ping');
+    const text = chip.querySelector('.status-state-text');
+    chip.classList.toggle('is-online', isOnline);
+    chip.classList.toggle('is-offline', isOffline);
 
-  if (ping) {
-    ping.className = `status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}`;
-  }
-  if (text) {
-    text.className = `status-state-text ${isOnline ? 'online' : 'offline'}`;
-    text.textContent = isOnline ? t('online') : t('offline');
-  }
+    if (ping) {
+      ping.className = `status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}`;
+    }
+    if (text) {
+      text.className = `status-state-text ${isOnline ? 'online' : 'offline'}`;
+      text.textContent = isOnline ? t('online') : t('offline');
+    }
+  });
 }
 
 function updateGlobalStats() {
@@ -219,7 +440,7 @@ function updateGlobalStats() {
 }
 
 function updateEngineHubUI() {
-  const { daemon, startup, pm2Installed } = state.system;
+  const { daemon, startup, supported = true, pm2Installed } = state.system;
   const engineDot = $('#engineDot');
   const engineText = $('#engineStatusText');
   const daemonSwitch = $('#daemonSwitch');
@@ -227,20 +448,20 @@ function updateEngineHubUI() {
   const pm2Diag = $('#pm2DiagStatus');
 
   if (daemonSwitch) {
-    daemonSwitch.disabled = !pm2Installed;
-    daemonSwitch.checked = daemon;
+    daemonSwitch.disabled = !supported;
+    daemonSwitch.checked = Boolean(daemon);
   }
   if (startupSwitch) {
-    startupSwitch.disabled = !pm2Installed;
-    startupSwitch.checked = startup;
+    startupSwitch.disabled = !supported;
+    startupSwitch.checked = Boolean(startup);
   }
 
   if (pm2Diag) {
-    pm2Diag.textContent = pm2Installed ? (daemon ? t('engineRunning') : t('engineStandalone')) : t('engineMissing');
-    pm2Diag.style.color = pm2Installed ? 'var(--ok)' : 'var(--fail)';
+    pm2Diag.textContent = pm2Installed ? t('pm2Ready') : t('pm2NotInstalled');
+    pm2Diag.style.color = pm2Installed ? 'var(--ok)' : 'var(--muted)';
   }
 
-  if (!pm2Installed) {
+  if (!supported) {
     if (engineDot) engineDot.className = 'engine-indicator warning';
     if (engineText) engineText.textContent = t('engineMissing');
     return;
@@ -261,15 +482,16 @@ function updateEngineHubUI() {
 
 function updateCardsTelemetry() {
   for (const app of state.apps) {
-    const card = document.querySelector(`.card[data-app-id="${app.id}"]`);
+    const card = document.querySelector(`.card[data-app-id="${CSS.escape(app.id)}"]`);
     if (!card) continue;
 
-    // Update buttons
+    // Update buttons safely preserving parameterized classes and click behavior via button.state
     const tiles = card.querySelectorAll('.action-tile');
     app.buttons.forEach((button, idx) => {
       const tile = tiles[idx];
       if (!tile) return;
       const isRunning = button.state === 'running';
+      const hasParams = Array.isArray(button.params) && button.params.length > 0;
 
       tile.classList.toggle('is-running', isRunning);
       const dot = tile.querySelector('.tile-status-dot');
@@ -279,12 +501,19 @@ function updateCardsTelemetry() {
 
       const triggerBtn = tile.querySelector('.btn-trigger');
       if (triggerBtn) {
-        if (isRunning) {
-          triggerBtn.className = 'btn-trigger stop';
-          triggerBtn.innerHTML = `<span>■</span> <span>${t('stop')}</span>`;
-        } else {
-          triggerBtn.className = 'btn-trigger';
-          triggerBtn.innerHTML = `<span>▶</span> <span>${t('run')}</span>`;
+        triggerBtn.className = `btn-trigger ${isRunning ? 'is-running' : ''} ${hasParams ? 'has-params' : ''}`.trim();
+        if (isRunning && !triggerBtn.querySelector('.elapsed-timer')) {
+          triggerBtn.title = t('cancelRun');
+          const startTs = button.startedAt || Date.now();
+          triggerBtn.innerHTML = `
+            <span class="live-progress-fill"></span>
+            <span class="btn-label-wrap default-label"><span>⏳</span> <span class="elapsed-timer" data-started-at="${startTs}">0.0s</span></span>
+            <span class="btn-label-wrap hover-stop"><span>⏹</span> <span>${escapeHtml(t('stop'))}</span></span>
+          `;
+          ensureElapsedTicker();
+        } else if (!isRunning) {
+          triggerBtn.title = hasParams ? `${button.label} (${t('hasParamsBadge')})` : '';
+          triggerBtn.innerHTML = `<span>▶</span> <span>${escapeHtml(t('run'))}</span>`;
         }
       }
     });
@@ -382,7 +611,9 @@ function createAppCard(app) {
   idBadge.className = 'card-id-badge';
   idBadge.textContent = app.id;
   idBadge.title = t('copyAppId');
-  idBadge.addEventListener('click', () => copyText(app.id, `${t('copied')}: ${app.id}`));
+  const copyIdHandler = () => copyText(app.id, `${t('copied')}: ${app.id}`);
+  idBadge.addEventListener('click', copyIdHandler);
+  makeKeyboardActivatable(idBadge, copyIdHandler);
 
   titleRow.append(name, idBadge);
 
@@ -392,7 +623,7 @@ function createAppCard(app) {
     pinBadge.title = t('pinned');
     pinBadge.innerHTML = `
       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="22"></line><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path></svg>
-      <span>${t('pinned')}</span>
+      <span>${escapeHtml(t('pinned'))}</span>
     `;
     titleRow.appendChild(pinBadge);
   }
@@ -413,47 +644,55 @@ function createAppCard(app) {
   const online = state.appStatus[app.id];
   const isOnline = online === true;
   const isOffline = online === false;
+  const safeUrl = safeHttpUrl(app.url);
 
-  if (app.url) {
+  if (safeUrl) {
     const chip = document.createElement('span');
+    const a = document.createElement('a');
+    a.href = safeUrl;
+    a.target = '_blank';
+    a.rel = 'noreferrer';
+    const urlLabel = document.createElement('span');
+    urlLabel.textContent = safeUrl.replace(/^https?:\/\//, '');
+    const extIcon = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`;
+
     if (app.port) {
       chip.className = `meta-chip status-chip ${isOnline ? 'is-online' : isOffline ? 'is-offline' : ''}`;
       chip.dataset.probeId = app.id;
-      chip.innerHTML = `
-        <span class="status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}"></span>
-        <span class="status-state-text ${isOnline ? 'online' : 'offline'}">${isOnline ? t('online') : t('offline')}</span>
-        <a href="${app.url}" target="_blank" rel="noreferrer">
-          <span>${app.url.replace(/^https?:\/\//, '')}</span>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-        </a>
-      `;
+      const ping = document.createElement('span');
+      ping.className = `status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}`;
+      const stText = document.createElement('span');
+      stText.className = `status-state-text ${isOnline ? 'online' : 'offline'}`;
+      stText.textContent = isOnline ? t('online') : t('offline');
+      a.append(urlLabel);
+      a.insertAdjacentHTML('beforeend', extIcon);
+      chip.append(ping, stText, a);
     } else {
       chip.className = 'meta-chip';
-      const a = document.createElement('a');
-      a.href = app.url;
-      a.target = '_blank';
-      a.rel = 'noreferrer';
-      a.innerHTML = `
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-        <span>${app.url.replace(/^https?:\/\//, '')}</span>
-      `;
+      a.insertAdjacentHTML('afterbegin', extIcon);
+      a.append(urlLabel);
       chip.appendChild(a);
     }
     chips.appendChild(chip);
   }
 
   // Only show separate port badge if no URL is configured or URL doesn't contain this port
-  if (app.port && (!app.url || !app.url.includes(String(app.port)))) {
+  if (app.port && (!safeUrl || !safeUrl.includes(String(app.port)))) {
     const portChip = document.createElement('span');
     portChip.className = `meta-chip status-chip clickable ${isOnline ? 'is-online' : isOffline ? 'is-offline' : ''}`;
     portChip.dataset.probeId = app.id;
     portChip.title = t('copyPort');
-    portChip.innerHTML = `
-      <span class="status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}"></span>
-      <span class="status-state-text ${isOnline ? 'online' : 'offline'}">${isOnline ? t('online') : t('offline')}</span>
-      <span>:${app.port}</span>
-    `;
-    portChip.addEventListener('click', () => copyText(String(app.port), `${t('copied')} :${app.port}`));
+    const ping = document.createElement('span');
+    ping.className = `status-ping ${isOnline ? 'online' : isOffline ? 'offline' : 'unknown'}`;
+    const stText = document.createElement('span');
+    stText.className = `status-state-text ${isOnline ? 'online' : 'offline'}`;
+    stText.textContent = isOnline ? t('online') : t('offline');
+    const portVal = document.createElement('span');
+    portVal.textContent = `:${app.port}`;
+    portChip.append(ping, stText, portVal);
+    const copyPortHandler = () => copyText(String(app.port), `${t('copied')} :${app.port}`);
+    portChip.addEventListener('click', copyPortHandler);
+    makeKeyboardActivatable(portChip, copyPortHandler);
     chips.appendChild(portChip);
   }
 
@@ -461,25 +700,28 @@ function createAppCard(app) {
     const dirChip = document.createElement('span');
     dirChip.className = 'meta-chip clickable';
     dirChip.title = `${t('copyDir')}: ${app.dir}`;
-    dirChip.innerHTML = `
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-      <span>${formatRelativeDir(app.dir)}</span>
-    `;
-    dirChip.addEventListener('click', () => copyText(app.dir, `${t('copied')}: ${app.dir}`));
+    dirChip.innerHTML = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+    const dirSpan = document.createElement('span');
+    dirSpan.textContent = formatRelativeDir(app.dir);
+    dirChip.appendChild(dirSpan);
+    const copyDirHandler = () => copyText(app.dir, `${t('copied')}: ${app.dir}`);
+    dirChip.addEventListener('click', copyDirHandler);
+    makeKeyboardActivatable(dirChip, copyDirHandler);
     chips.appendChild(dirChip);
   }
 
   info.appendChild(chips);
 
-  // Actions on right: + Button, Pin, Edit, Delete
   // Actions on right: Pin, Terminal, + Button, More Menu (⋯)
   const actions = document.createElement('div');
   actions.className = 'card-actions';
 
   // 1. Pin
   const pinBtn = document.createElement('button');
+  pinBtn.type = 'button';
   pinBtn.className = `icon-btn pin-btn ${app.pinned ? 'active' : ''}`;
   pinBtn.dataset.tooltip = app.pinned ? t('unpin') : t('pin');
+  pinBtn.setAttribute('aria-label', pinBtn.dataset.tooltip);
   pinBtn.innerHTML = `
     <svg class="pin-svg" width="13" height="13" viewBox="0 0 24 24" fill="${app.pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <line x1="12" y1="17" x2="12" y2="22"></line>
@@ -488,14 +730,18 @@ function createAppCard(app) {
   `;
   pinBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTransientMenus();
     togglePinApp(app);
   });
 
   // 2. Terminal
   const termBtn = document.createElement('button');
+  termBtn.type = 'button';
   termBtn.className = 'icon-btn term-btn';
   const termPath = app.dir ? formatRelativeDir(app.dir) : '';
   termBtn.dataset.tooltip = termPath ? `${t('openTerminal')}: ${termPath}` : t('openTerminal');
+  termBtn.dataset.tooltipPos = 'left';
+  termBtn.setAttribute('aria-label', termBtn.dataset.tooltip);
   termBtn.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
       <polyline class="term-prompt" points="4 17 10 11 4 5"></polyline>
@@ -504,19 +750,22 @@ function createAppCard(app) {
   `;
   termBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTransientMenus();
     openAppTerminal(app);
   });
 
   // 3. Add Button
   const addBtn = document.createElement('button');
+  addBtn.type = 'button';
   addBtn.className = 'compact-add-btn';
   addBtn.dataset.tooltip = t('addButton');
   addBtn.innerHTML = `
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-    <span>${t('addButton')}</span>
+    <span>${escapeHtml(t('addButton'))}</span>
   `;
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTransientMenus();
     openButtonForm(app, null);
   });
 
@@ -525,9 +774,12 @@ function createAppCard(app) {
   moreWrap.className = 'card-more-wrap';
 
   const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
   moreBtn.className = 'icon-btn more-trigger-btn';
   moreBtn.dataset.tooltip = t('more');
   moreBtn.dataset.tooltipPos = 'left';
+  moreBtn.setAttribute('aria-label', t('more'));
+  moreBtn.setAttribute('aria-expanded', 'false');
   moreBtn.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
   `;
@@ -539,23 +791,23 @@ function createAppCard(app) {
   editItem.className = 'dropdown-item';
   editItem.innerHTML = `
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-    <span>${t('edit')}</span>
+    <span>${escapeHtml(t('edit'))}</span>
   `;
   editItem.addEventListener('click', (e) => {
     e.stopPropagation();
-    dropdown.classList.add('hidden');
-    openAppForm(app);
+    closeTransientMenus();
+    openAppForm(app, { returnFocusEl: moreBtn });
   });
 
   const delItem = document.createElement('button');
   delItem.className = 'dropdown-item danger';
   delItem.innerHTML = `
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-    <span>${t('delete')}</span>
+    <span>${escapeHtml(t('delete'))}</span>
   `;
   delItem.addEventListener('click', (e) => {
     e.stopPropagation();
-    dropdown.classList.add('hidden');
+    closeTransientMenus();
     deleteApp(app);
   });
 
@@ -563,10 +815,11 @@ function createAppCard(app) {
 
   moreBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    document.querySelectorAll('.card-dropdown-menu').forEach(m => {
-      if (m !== dropdown) m.classList.add('hidden');
-    });
-    dropdown.classList.toggle('hidden');
+    closeTransientMenus({ exceptDropdown: dropdown });
+    const isNowOpen = !dropdown.classList.contains('hidden');
+    dropdown.classList.toggle('hidden', isNowOpen);
+    card.classList.toggle('menu-open', !isNowOpen);
+    moreBtn.setAttribute('aria-expanded', String(!isNowOpen));
   });
 
   moreWrap.append(moreBtn, dropdown);
@@ -619,9 +872,9 @@ function createActionTile(app, button) {
     tile.classList.add('is-parameterized');
   }
 
-  tile.addEventListener('click', () => {
-    if (isRunning) {
-      showDockForApp(app.id, button.id);
+  const handleTileActivate = () => {
+    if (button.state === 'running') {
+      showDockForApp(app.id);
       return;
     }
     if (hasParams) {
@@ -629,7 +882,9 @@ function createActionTile(app, button) {
     } else {
       runButton(app, button);
     }
-  });
+  };
+  tile.addEventListener('click', handleTileActivate);
+  makeKeyboardActivatable(tile, handleTileActivate);
 
   const left = document.createElement('div');
   left.className = 'tile-left';
@@ -668,6 +923,7 @@ function createActionTile(app, button) {
     cmd.title = `${t('copyCommand')}: ${button.command}`;
     cmd.addEventListener('click', (e) => {
       e.stopPropagation();
+      closeTransientMenus();
       copyText(button.command, `${t('copied')}: ${button.command}`);
     });
     info.appendChild(cmd);
@@ -681,54 +937,41 @@ function createActionTile(app, button) {
   controls.className = 'tile-controls';
 
   const trigger = document.createElement('button');
+  trigger.type = 'button';
   trigger.className = `btn-trigger ${isRunning ? 'is-running' : ''} ${hasParams ? 'has-params' : ''}`;
-  if (hasParams) {
+  if (hasParams && !isRunning) {
     trigger.title = `${button.label} (${t('hasParamsBadge')})`;
   }
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeTransientMenus();
+    if (button.state === 'running') {
+      cancelRun(app, button);
+    } else if (hasParams) {
+      openParamModal(app, button);
+    } else {
+      runButton(app, button);
+    }
+  });
+
   if (isRunning) {
     const startTs = button.startedAt || Date.now();
     trigger.title = t('cancelRun');
     trigger.innerHTML = `
       <span class="live-progress-fill"></span>
-      <span class="btn-label-wrap default-label"><span>⏳</span> <span class="elapsed-timer">0.0s</span></span>
-      <span class="btn-label-wrap hover-stop"><span>⏹</span> <span>${t('stop')}</span></span>
+      <span class="btn-label-wrap default-label"><span>⏳</span> <span class="elapsed-timer" data-started-at="${startTs}">0.0s</span></span>
+      <span class="btn-label-wrap hover-stop"><span>⏹</span> <span>${escapeHtml(t('stop'))}</span></span>
     `;
-    trigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      cancelRun(app, button);
-    });
-
-    const timerEl = trigger.querySelector('.elapsed-timer');
-    if (timerEl) {
-      const updateTimer = () => {
-        if (!trigger.classList.contains('is-running')) return;
-        const elapsed = ((Date.now() - startTs) / 1000).toFixed(1);
-        timerEl.textContent = `${elapsed}s`;
-      };
-      updateTimer();
-      const intervalId = setInterval(() => {
-        if (!document.body.contains(trigger) || !trigger.classList.contains('is-running')) {
-          clearInterval(intervalId);
-          return;
-        }
-        updateTimer();
-      }, 100);
-    }
+    ensureElapsedTicker();
   } else {
-    trigger.innerHTML = `<span>▶</span> <span>${t('run')}</span>`;
-    trigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (hasParams) {
-        openParamModal(app, button);
-      } else {
-        runButton(app, button);
-      }
-    });
+    trigger.innerHTML = `<span>▶</span> <span>${escapeHtml(t('run'))}</span>`;
   }
 
   const edit = document.createElement('button');
+  edit.type = 'button';
   edit.className = 'btn-tile-edit';
   edit.title = t('editButton');
+  edit.setAttribute('aria-label', t('editButton'));
   edit.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`;
   edit.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -763,13 +1006,31 @@ function createCardActivityStrip(app) {
   text.className = 'activity-text';
   text.textContent = t('noHistory');
 
+  const cachedLatest = state.latestActivity[app.id];
+  if (cachedLatest) {
+    if (cachedLatest.killed) {
+      tag.className = 'activity-tag fail';
+      tag.textContent = t('killed');
+    } else if (cachedLatest.success || (cachedLatest.exitCode === 0 && cachedLatest.success !== false)) {
+      tag.className = 'activity-tag ok';
+      tag.textContent = '✓ 0';
+    } else {
+      tag.className = 'activity-tag fail';
+      tag.textContent = `✗ ${cachedLatest.exitCode ?? 1}`;
+    }
+    time.textContent = formatDateTime(cachedLatest.startedAt);
+    text.textContent = `${cachedLatest.label || ''}: ${cachedLatest.summary || t('doneStatus')}`;
+  }
+
   summary.append(tag, time, text);
   strip.appendChild(summary);
 
-  let latestEntry = null;
-  summary.addEventListener('click', () => {
-    showDockForApp(app.id, latestEntry?.id);
-  });
+  const openDockHandler = () => {
+    const latest = state.latestActivity[app.id];
+    showDockForApp(app.id, latest?.id);
+  };
+  summary.addEventListener('click', openDockHandler);
+  makeKeyboardActivatable(summary, openDockHandler);
 
   const actions = document.createElement('div');
   actions.style.display = 'flex';
@@ -777,56 +1038,27 @@ function createCardActivityStrip(app) {
   actions.style.gap = '6px';
 
   const viewOutBtn = document.createElement('button');
+  viewOutBtn.type = 'button';
   viewOutBtn.className = 'activity-btn';
-  viewOutBtn.innerHTML = `<span>${t('viewOutput')} ↗</span>`;
+  viewOutBtn.innerHTML = `<span>${escapeHtml(t('viewOutput'))} ↗</span>`;
   viewOutBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    showDockForApp(app.id, latestEntry?.id);
+    openDockHandler();
   });
 
   actions.append(viewOutBtn);
   strip.appendChild(actions);
 
-  // Initial fetch for strip text
-  api(`/api/apps/${encodeURIComponent(app.id)}/logs`).then((res) => {
-    const latest = res.entries?.[0];
-    if (!latest) return;
-    latestEntry = latest;
-    tag.classList.remove('hidden');
-    if (latest.killed) {
-      tag.className = 'activity-tag fail';
-      tag.textContent = t('killed');
-    } else if (latest.success) {
-      tag.className = 'activity-tag ok';
-      tag.textContent = `✓ 0`;
-    } else {
-      tag.className = 'activity-tag fail';
-      tag.textContent = `✗ ${latest.exitCode ?? 1}`;
-    }
-    time.textContent = formatDateTime(latest.startedAt);
-    text.textContent = `${latest.label || ''}: ${latest.summary || 'done'}`;
-  }).catch(() => {});
+  if (!(app.id in state.latestActivity) && !pendingActivityFetches.has(app.id)) {
+    fetchLatestActivity(app.id);
+  }
 
   return strip;
-}
-
-function toggleLogsTray(appId) {
-  if (state.expandedLogs.has(appId)) {
-    state.expandedLogs.delete(appId);
-  } else {
-    state.expandedLogs.add(appId);
-  }
-  render();
 }
 
 /* ==========================================================================
    Output Formatter & Ansi Parser
    ========================================================================== */
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 
 function parseAnsi(text) {
   if (!text) return '';
@@ -912,86 +1144,91 @@ function formatJsonTree(text) {
     }
     const obj = typeof clean === 'object' ? clean : JSON.parse(clean);
     const jsonStr = JSON.stringify(obj, null, 2);
-    const formatted = escapeHtml(jsonStr).replace(
-      /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
-      (match) => {
-        let cls = 'json-number';
-        if (/^"/.test(match)) {
-          if (/:$/.test(match)) {
-            cls = 'json-key';
-          } else {
-            cls = 'json-string';
-          }
-        } else if (/true|false/.test(match)) {
-          cls = 'json-boolean';
-        } else if (/null/.test(match)) {
-          cls = 'json-null';
-        }
-        return `<span class="${cls}">${match}</span>`;
-      }
-    );
-    return `<pre class="json-tree-pre">${formatted}</pre>`;
+    return `<pre class="json-tree-pre">${formatJsonHtml(jsonStr)}</pre>`;
   } catch (e) {
     return null;
   }
 }
 
 let mermaidInstance = null;
+let mermaidLoadPromise = null;
 async function ensureMermaid() {
-  if (mermaidInstance) return mermaidInstance;
   try {
-    if (window.mermaid) {
-      mermaidInstance = window.mermaid;
-    } else {
-      await new Promise((resolve, reject) => {
-        const script = document.createElement('script');
-        script.src = 'vendor/mermaid.min.js';
-        script.onload = () => {
-          mermaidInstance = window.mermaid || window.__esbuild_esm_mermaid_nm?.mermaid;
-          resolve(mermaidInstance);
-        };
-        script.onerror = (err) => {
-          console.warn('Failed to load local vendor mermaid:', err);
-          reject(err);
-        };
-        document.head.appendChild(script);
-      });
+    if (!mermaidInstance) {
+      if (window.mermaid && typeof window.mermaid.render === 'function') {
+        mermaidInstance = window.mermaid;
+      } else {
+        if (!mermaidLoadPromise) {
+          mermaidLoadPromise = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'vendor/mermaid.min.js?v=11';
+            script.onload = () => {
+              const nmMermaid = window.__esbuild_esm_mermaid_nm?.mermaid;
+              const candidate = window.mermaid || (nmMermaid?.render ? nmMermaid : nmMermaid?.default);
+              if (candidate && typeof candidate.render === 'function') {
+                mermaidInstance = candidate;
+                resolve(mermaidInstance);
+              } else {
+                mermaidLoadPromise = null;
+                reject(new Error('Mermaid API unavailable'));
+              }
+            };
+            script.onerror = (err) => {
+              mermaidLoadPromise = null;
+              console.warn('Failed to load local vendor mermaid:', err);
+              reject(err);
+            };
+            document.head.appendChild(script);
+          });
+        }
+        await mermaidLoadPromise;
+      }
     }
     if (mermaidInstance) {
+      const isLight = document.documentElement.getAttribute('data-mode') === 'light';
       mermaidInstance.initialize({
         startOnLoad: false,
-        theme: 'dark',
+        theme: isLight ? 'default' : 'dark',
+        securityLevel: 'strict',
+        htmlLabels: false,
+        flowchart: { htmlLabels: false },
         suppressErrorRendering: true,
       });
     }
     return mermaidInstance;
   } catch (e) {
+    mermaidLoadPromise = null;
     console.warn('Failed to initialize local mermaid:', e);
     return null;
   }
 }
 
 let markedInstance = null;
+let markedLoadPromise = null;
 async function ensureMarked() {
   if (markedInstance) return markedInstance;
-  if (window.marked) {
+  if (window.marked && typeof window.marked.parse === 'function') {
     markedInstance = window.marked;
     return markedInstance;
   }
   try {
-    await new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = 'vendor/marked.min.js';
-      script.onload = () => {
-        markedInstance = window.marked;
-        resolve(markedInstance);
-      };
-      script.onerror = (err) => {
-        console.warn('Failed to load local vendor marked:', err);
-        reject(err);
-      };
-      document.head.appendChild(script);
-    });
+    if (!markedLoadPromise) {
+      markedLoadPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'vendor/marked.min.js?v=15.0.12';
+        script.onload = () => {
+          markedInstance = window.marked;
+          resolve(markedInstance);
+        };
+        script.onerror = (err) => {
+          markedLoadPromise = null;
+          console.warn('Failed to load local vendor marked:', err);
+          reject(err);
+        };
+        document.head.appendChild(script);
+      });
+    }
+    await markedLoadPromise;
     return markedInstance;
   } catch (e) {
     console.warn('Failed to initialize local marked:', e);
@@ -999,15 +1236,17 @@ async function ensureMarked() {
   }
 }
 
-async function renderMarkdown(text, container) {
-  const mermaidBlocks = [];
-  const processedText = (text || '').replace(/```mermaid([\s\S]*?)```/g, (match, code) => {
-    const id = `mermaid-${Math.random().toString(36).slice(2, 9)}`;
-    mermaidBlocks.push({ id, code: code.trim() });
-    return `<div class="mermaid-svg-container" id="${id}"><div class="hint">Rendering diagram...</div></div>`;
-  });
+let dockRenderGen = 0;
 
+function stripSvgUnsafeNodes(el) {
+  sanitizeSvgElement(el);
+}
+
+async function renderMarkdown(text, container, expectedGen = null) {
   const markedLib = await ensureMarked();
+  if (expectedGen !== null && expectedGen !== dockRenderGen) return;
+
+  let rawHtml = '';
   if (markedLib && typeof markedLib.parse === 'function') {
     try {
       markedLib.setOptions({
@@ -1015,14 +1254,14 @@ async function renderMarkdown(text, container) {
         breaks: true,
       });
     } catch {}
-    container.innerHTML = markedLib.parse(processedText);
-    container.querySelectorAll('a').forEach((a) => {
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-    });
+    rawHtml = markedLib.parse(text || '');
   } else {
-    // Fallback parser if marked is unavailable
-    let processed = processedText
+    // Fallback parser if marked is unavailable (escape HTML before building tags)
+    rawHtml = escapeHtml(text || '')
+      .replace(/```([a-z0-9-]*)\n?([\s\S]*?)```/gim, (_, lang, body) => {
+        const cls = lang ? ` class="language-${lang}"` : '';
+        return `<pre><code${cls}>${body}</code></pre>`;
+      })
       .replace(/^###### (.*$)/gim, '<h6>$1</h6>')
       .replace(/^##### (.*$)/gim, '<h5>$1</h5>')
       .replace(/^#### (.*$)/gim, '<h4>$1</h4>')
@@ -1032,35 +1271,61 @@ async function renderMarkdown(text, container) {
       .replace(/^(?:---|\*\*\*|___)\s*$/gim, '<hr/>')
       .replace(/\*\*(.*?)\*\*/gim, '<strong>$1</strong>')
       .replace(/\[([^\]]+)\]\(([^)]+)\)/gim, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-      .replace(/```([a-z]*)([\s\S]*?)```/gim, '<pre><code>$2</code></pre>')
       .replace(/`([^`]+)`/gim, '<code>$1</code>')
       .replace(/\n\n/gim, '<br/><br/>');
-    container.innerHTML = processed;
   }
 
-  if (mermaidBlocks.length > 0) {
-    const mm = await ensureMermaid();
-    if (mm) {
-      for (const b of mermaidBlocks) {
-        const el = container.querySelector(`#${b.id}`);
-        if (el) {
-          try {
-            const cleanId = 'mm_' + Math.random().toString(36).slice(2, 9);
-            const { svg } = await mm.render(cleanId, b.code);
-            el.innerHTML = svg;
-          } catch (err) {
-            console.warn('Mermaid render error for block:', b.id, err);
-            el.innerHTML = `
-              <div class="mermaid-fallback-box">
-                <div class="mermaid-fallback-header">
-                  <span class="mermaid-fallback-badge">⚠️ 拓扑语法待修正</span>
-                  <span class="mermaid-fallback-hint">${escapeHtml(err.message || 'Syntax error')}</span>
-                </div>
-                <pre class="mermaid-fallback-code"><code>${escapeHtml(b.code)}</code></pre>
-              </div>`;
-          }
-        }
+  container.innerHTML = renderSafeHtml(rawHtml);
+
+  const codeNodes = Array.from(container.querySelectorAll('pre > code.language-mermaid'));
+  if (codeNodes.length === 0) return;
+
+  const jobs = codeNodes.map((codeEl) => {
+    const code = codeEl.textContent?.trim() || '';
+    const wrapper = document.createElement('div');
+    wrapper.className = 'mermaid-svg-container';
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = t('renderingDiagram');
+    wrapper.appendChild(hint);
+    codeEl.parentElement.replaceWith(wrapper);
+    return { el: wrapper, code };
+  });
+
+  const mm = await ensureMermaid();
+  if (expectedGen !== null && expectedGen !== dockRenderGen) return;
+  if (!mm) return;
+
+  for (const job of jobs) {
+    if (expectedGen !== null && expectedGen !== dockRenderGen) return;
+    try {
+      const cleanId = 'mm_' + Math.random().toString(36).slice(2, 9);
+      const { svg } = await mm.render(cleanId, job.code);
+      if (expectedGen !== null && expectedGen !== dockRenderGen) return;
+      const svgDoc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      const svgRoot = svgDoc.documentElement;
+      if (svgRoot && svgRoot.tagName.toLowerCase() === 'svg') {
+        stripSvgUnsafeNodes(svgRoot);
+        svgRoot.style.maxWidth = '100%';
+        svgRoot.style.height = 'auto';
+        const imported = document.importNode(svgRoot, true);
+        job.el.textContent = '';
+        const shadow = job.el.shadowRoot || job.el.attachShadow({ mode: 'open' });
+        shadow.replaceChildren(imported);
+      } else {
+        throw new Error(t('syntaxError'));
       }
+    } catch (err) {
+      console.warn('Mermaid render error:', err);
+      const errMsg = err?.message || String(err || t('syntaxError'));
+      job.el.innerHTML = `
+        <div class="mermaid-fallback-box">
+          <div class="mermaid-fallback-header">
+            <span class="mermaid-fallback-badge">${escapeHtml(t('mermaidSyntaxWarning'))}</span>
+            <span class="mermaid-fallback-hint">${escapeHtml(errMsg)}</span>
+          </div>
+          <pre class="mermaid-fallback-code"><code>${escapeHtml(job.code)}</code></pre>
+        </div>`;
     }
   }
 }
@@ -1150,14 +1415,23 @@ function initDock() {
     applyDockFilter();
   });
 
-  // Keyboard shortcuts for F and Esc
+  // Keyboard shortcuts for F and Esc (never hijack Ctrl/Cmd/Alt+F or typing/modals)
   window.addEventListener('keydown', (e) => {
-    if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+    const active = document.activeElement;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName) || active?.isContentEditable) return;
+    if (
+      !$('#drawer')?.classList.contains('hidden') ||
+      !$('#confirmModal')?.classList.contains('hidden') ||
+      !$('#paramModal')?.classList.contains('hidden') ||
+      !$('#aiModal')?.classList.contains('hidden')
+    ) {
+      return;
+    }
 
     const dock = $('#dockPanel');
     const isOpen = dock && !dock.classList.contains('collapsed');
 
-    if (e.key === 'f' || e.key === 'F') {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
       e.preventDefault();
       if (!isOpen) {
         const targetAppId = dockState.appId || state.apps[0]?.id;
@@ -1180,7 +1454,7 @@ function highlightActiveCard(appId) {
     if (c.dataset.appId !== appId) c.classList.remove('dock-focused');
   });
   if (appId) {
-    const targetCard = document.querySelector(`.card[data-app-id="${appId}"]`);
+    const targetCard = document.querySelector(`.card[data-app-id="${CSS.escape(appId)}"]`);
     if (targetCard) targetCard.classList.add('dock-focused');
   }
 }
@@ -1191,7 +1465,7 @@ function ensureCardVisibleAboveDock(appId) {
   if (dock && dock.classList.contains('expanded')) return;
 
   setTimeout(() => {
-    const card = document.querySelector(`.card[data-app-id="${appId}"]`);
+    const card = document.querySelector(`.card[data-app-id="${CSS.escape(appId)}"]`);
     if (!card) return;
     const dockEl = $('#dockPanel');
     const dockHeight = (dockEl && !dockEl.classList.contains('collapsed')) ? dockEl.offsetHeight : 340;
@@ -1215,11 +1489,16 @@ function toggleDock(show) {
   const isOpening = show === true || (show === undefined && dock.classList.contains('collapsed'));
   if (isOpening) {
     dock.classList.remove('collapsed');
+    dock.inert = false;
     dock.setAttribute('aria-hidden', 'false');
     document.body.classList.add('dock-open');
   } else {
+    if (dock.contains(document.activeElement)) {
+      document.activeElement?.blur?.();
+    }
     dock.classList.add('collapsed');
     dock.classList.remove('expanded');
+    dock.inert = true;
     dock.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('dock-open');
     highlightActiveCard(null);
@@ -1245,7 +1524,9 @@ function toggleDockExpand() {
   if (hint) hint.textContent = 'F';
 }
 
+let dockShowGen = 0;
 async function showDockForApp(appId, selectId = null) {
+  const myGen = ++dockShowGen;
   dockState.appId = appId;
   highlightActiveCard(appId);
   const app = state.apps.find(a => a.id === appId) || { id: appId, name: appId };
@@ -1260,7 +1541,14 @@ async function showDockForApp(appId, selectId = null) {
 
   try {
     const res = await api(`/api/apps/${encodeURIComponent(appId)}/logs`);
+    if (myGen !== dockShowGen || dockState.appId !== appId) return;
     const entries = (res.entries || []).map(e => ({ ...e, appId }));
+    // Re-attach live SSE streams if an exec button on this app is currently running
+    for (const btn of (app.buttons || [])) {
+      if (btn.type === 'exec' && btn.state === 'running' && !activeRunStreams.has(`${app.id}/${btn.id}`)) {
+        attachRunStream(app, btn);
+      }
+    }
     const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === appId);
     const existingIds = new Set(entries.map(e => e.id));
     const unmergedLive = activeRuns.filter(it => !existingIds.has(it.id));
@@ -1275,6 +1563,7 @@ async function showDockForApp(appId, selectId = null) {
     renderDockHistoryList();
     renderDockOutput();
   } catch (err) {
+    if (myGen !== dockShowGen || dockState.appId !== appId) return;
     const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === appId);
     dockState.history = activeRuns;
     dockState.selectedId = activeRuns[0]?.id || null;
@@ -1317,14 +1606,16 @@ function renderDockHistoryList() {
     return;
   }
 
-  dockState.history.forEach((item) => {
+  dockState.history.forEach((item, idx) => {
     const row = document.createElement('div');
     row.className = `history-item-row ${item.id === dockState.selectedId ? 'active' : ''}`;
-    row.addEventListener('click', () => {
+    const selectRow = () => {
       dockState.selectedId = item.id;
       renderDockHistoryList();
       renderDockOutput();
-    });
+    };
+    row.addEventListener('click', selectRow);
+    makeKeyboardActivatable(row, selectRow);
 
     const left = document.createElement('div');
     left.className = 'history-item-left';
@@ -1336,7 +1627,7 @@ function renderDockHistoryList() {
     } else if (item.killed) {
       badge.className = 'activity-tag fail';
       badge.textContent = t('killed');
-    } else if (item.success || item.exitCode === 0) {
+    } else if (item.success === true || (item.exitCode === 0 && item.success !== false)) {
       badge.className = 'activity-tag ok';
       badge.textContent = `✓ 0`;
     } else {
@@ -1378,38 +1669,47 @@ function renderDockHistoryList() {
     fmtBadge.textContent = getFormatBadgeText(format);
 
     left.append(badge, info, fmtBadge);
+    row.appendChild(left);
 
-    const delBtn = document.createElement('button');
-    delBtn.className = 'icon-btn';
-    delBtn.style.padding = '2px';
-    delBtn.style.width = '18px';
-    delBtn.style.height = '18px';
-    delBtn.dataset.tooltip = t('delete');
-    delBtn.dataset.tooltipPos = 'left';
-    delBtn.innerHTML = `✕`;
-    delBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      try {
-        await api(`/api/apps/${encodeURIComponent(item.appId || dockState.appId)}/logs/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-        toast(t('logDeleted'));
-        dockState.history = dockState.history.filter(h => h.id !== item.id);
-        if (dockState.selectedId === item.id) {
-          dockState.selectedId = dockState.history[0]?.id || null;
+    if (!item.running) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'icon-btn';
+      delBtn.style.padding = '2px';
+      delBtn.style.width = '18px';
+      delBtn.style.height = '18px';
+      delBtn.dataset.tooltip = t('delete');
+      delBtn.dataset.tooltipPos = idx === 0 ? 'bottom' : 'left';
+      delBtn.setAttribute('aria-label', t('delete'));
+      delBtn.innerHTML = `✕`;
+      delBtn.addEventListener('keydown', (e) => e.stopPropagation());
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const itemAppId = item.appId || dockState.appId;
+        try {
+          await api(`/api/apps/${encodeURIComponent(itemAppId)}/logs/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          toast(t('logDeleted'));
+          dockState.history = dockState.history.filter(h => h.id !== item.id);
+          if (dockState.selectedId === item.id) {
+            dockState.selectedId = dockState.history[0]?.id || null;
+          }
+          renderDockHistoryList();
+          renderDockOutput();
+          fetchLatestActivity(itemAppId);
+        } catch (err) {
+          toast(t('requestFailed') + err.message, { error: true });
         }
-        renderDockHistoryList();
-        renderDockOutput();
-        render();
-      } catch (err) {
-        toast(t('requestFailed') + err.message, { error: true });
-      }
-    });
+      });
+      row.appendChild(delBtn);
+    }
 
-    row.append(left, delBtn);
     container.appendChild(row);
   });
 }
 
+let lastRenderedDockItemId = null;
+
 async function renderDockOutput() {
+  const gen = ++dockRenderGen;
   const item = dockState.history.find(h => h.id === dockState.selectedId);
   const titleEl = $('#dockSessionTitle');
   const badgeEl = $('#dockFormatBadge');
@@ -1419,14 +1719,22 @@ async function renderDockOutput() {
   const footRight = $('#dockFooterRight');
 
   if (!item) {
+    lastRenderedDockItemId = null;
     if (titleEl) titleEl.textContent = `[${dockState.appId || ''} :: ${t('noHistory')}]`;
-    if (badgeEl) badgeEl.innerHTML = '';
+    if (badgeEl) {
+      badgeEl.innerHTML = '';
+      badgeEl.className = 'format-badge hidden';
+    }
     if (paramsEl) paramsEl.innerHTML = '';
-    if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--text-muted); padding: 16px; display: block;">${t('noHistory')}</span>`;
+    if (bodyEl) bodyEl.innerHTML = `<span style="color:var(--text-muted); padding: 16px; display: block;">${escapeHtml(t('noHistory'))}</span>`;
     if (footLeft) footLeft.innerHTML = '';
     if (footRight) footRight.innerHTML = '';
     return;
   }
+
+  const sameItemUpdate = Boolean(item.running && lastRenderedDockItemId === item.id);
+  const prevScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+  lastRenderedDockItemId = item.id;
 
   const format = item.outputFormat || 'text';
 
@@ -1446,40 +1754,13 @@ async function renderDockOutput() {
         if (pv === '' || pv === null || pv === undefined) continue;
         const chip = document.createElement('span');
         chip.className = 'dock-param-chip';
-        chip.title = `${pk}=${pv}`;
         chip.innerHTML = `<span class="dock-param-chip-key">${escapeHtml(pk)}:</span><span class="dock-param-chip-val">${escapeHtml(String(pv))}</span>`;
         paramsEl.appendChild(chip);
       }
     }
   }
 
-  const text = item.output || '';
-  if (format === 'json') {
-    bodyEl.className = 'dock-body';
-    const tree = formatJsonTree(text);
-    if (tree) {
-      bodyEl.innerHTML = tree;
-    } else {
-      bodyEl.innerHTML = `<div class="hint" style="padding: 16px;">(Invalid JSON)</div>${highlightLog(text)}`;
-    }
-  } else if (format === 'markdown') {
-    bodyEl.className = 'dock-body markdown-view-container';
-    await renderMarkdown(text, bodyEl);
-  } else {
-    bodyEl.className = 'dock-body';
-    bodyEl.innerHTML = highlightLog(text) || `<div style="color: var(--text-muted); padding: 16px;">(No output)</div>`;
-    applyDockFilter();
-  }
-
-  if (format === 'text') {
-    if (dockState.autoScroll) {
-      bodyEl.scrollTop = bodyEl.scrollHeight;
-    }
-  } else {
-    bodyEl.scrollTop = 0;
-  }
-
-  // Footer controls
+  // Footer controls (rendered synchronously so kill/scroll buttons stay responsive)
   if (footLeft) {
     footLeft.innerHTML = '';
     if (format === 'text') {
@@ -1501,7 +1782,7 @@ async function renderDockOutput() {
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.7; flex-shrink:0;">
           <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
         </svg>
-        <span>${formatDateTime(item.startedAt)}</span>
+        <span>${escapeHtml(formatDateTime(item.startedAt))}</span>
       `;
       footLeft.appendChild(timeTag);
     }
@@ -1514,8 +1795,9 @@ async function renderDockOutput() {
       killBtn.className = 'dock-footer-btn danger';
       killBtn.textContent = t('cancelRun');
       killBtn.addEventListener('click', async () => {
+        const targetAppId = item.appId || dockState.appId;
         try {
-          await api(`/api/apps/${encodeURIComponent(dockState.appId)}/buttons/${encodeURIComponent(item.buttonId)}/cancel`, { method: 'POST' });
+          await api(`/api/apps/${encodeURIComponent(targetAppId)}/buttons/${encodeURIComponent(item.buttonId)}/cancel`, { method: 'POST' });
           toast(t('runCancelled'));
           item.running = false;
           item.killed = true;
@@ -1528,17 +1810,49 @@ async function renderDockOutput() {
       footRight.appendChild(killBtn);
     }
   }
+
+  const text = item.output || '';
+  if (format === 'json') {
+    bodyEl.className = 'dock-body';
+    const tree = formatJsonTree(text);
+    if (tree) {
+      bodyEl.innerHTML = tree;
+    } else {
+      bodyEl.innerHTML = `<div class="hint" style="padding: 16px;">${escapeHtml(t('invalidJsonOutput'))}</div>${highlightLog(text)}`;
+    }
+    applyDockFilter();
+  } else if (format === 'markdown') {
+    bodyEl.className = 'dock-body markdown-view-container';
+    await renderMarkdown(text, bodyEl, gen);
+    if (gen !== dockRenderGen) return;
+    applyDockFilter();
+  } else {
+    bodyEl.className = 'dock-body';
+    bodyEl.innerHTML = highlightLog(text) || `<div style="color: var(--text-muted); padding: 16px;">${escapeHtml(t('noOutputText'))}</div>`;
+    applyDockFilter();
+  }
+
+  if (format === 'text') {
+    if (dockState.autoScroll) {
+      bodyEl.scrollTop = bodyEl.scrollHeight;
+    }
+  } else if (sameItemUpdate) {
+    bodyEl.scrollTop = prevScrollTop;
+  } else {
+    bodyEl.scrollTop = 0;
+  }
 }
 
 function applyDockFilter() {
   const query = dockState.filterQuery;
   const bodyEl = $('#dockBody');
   if (!bodyEl) return;
+  const matchSel = '.log-line, p, li, tr, h1, h2, h3, h4, h5, h6, pre';
   if (!query) {
-    bodyEl.querySelectorAll('.log-line').forEach(el => el.classList.remove('highlight-match'));
+    bodyEl.querySelectorAll('.highlight-match').forEach((el) => el.classList.remove('highlight-match'));
     return;
   }
-  bodyEl.querySelectorAll('.log-line').forEach(el => {
+  bodyEl.querySelectorAll(matchSel).forEach((el) => {
     const match = el.textContent.toLowerCase().includes(query);
     el.classList.toggle('highlight-match', match);
   });
@@ -1558,7 +1872,7 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
       return;
     }
 
-    if (titleEl) titleEl.textContent = title || t('confirm') || '操作确认';
+    if (titleEl) titleEl.textContent = title || t('confirmTitle') || t('confirm');
     if (descEl) descEl.textContent = message || '';
     if (confirmBtn) {
       confirmBtn.textContent = confirmText || (danger ? t('delete') : t('confirm'));
@@ -1570,8 +1884,11 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
       iconWrap.className = `confirm-modal-icon-wrap ${danger ? 'danger' : 'warning'}`;
     }
 
+    const prevFocus = document.activeElement;
     modal.classList.remove('hidden');
     modal.setAttribute('aria-hidden', 'false');
+    syncBackgroundInert();
+    requestAnimationFrame(() => (danger ? cancelBtn : confirmBtn).focus());
 
     let settled = false;
     let backdropMouseDown = false;
@@ -1585,7 +1902,11 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
       cancelBtn.removeEventListener('click', onCancel);
       modal.removeEventListener('mousedown', onMousedown);
       modal.removeEventListener('click', onOverlay);
-      document.removeEventListener('keydown', onKeydown);
+      document.removeEventListener('keydown', onKeydown, true);
+      syncBackgroundInert();
+      if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+        prevFocus.focus();
+      }
       resolve(result);
     }
 
@@ -1598,11 +1919,15 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
     }
     function onKeydown(e) {
       if (e.key === 'Escape') {
-        e.stopPropagation();
+        e.preventDefault();
+        e.stopImmediatePropagation();
         cleanup(false);
-      } else if (e.key === 'Enter') {
-        e.stopPropagation();
+      } else if (e.key === 'Enter' && document.activeElement !== cancelBtn) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         cleanup(true);
+      } else if (e.key === 'Tab') {
+        trapFocusInContainer(modal, e);
       }
     }
 
@@ -1610,11 +1935,7 @@ function showConfirmModal({ title, message, confirmText, cancelText, danger = tr
     cancelBtn.addEventListener('click', onCancel);
     modal.addEventListener('mousedown', onMousedown);
     modal.addEventListener('click', onOverlay);
-    document.addEventListener('keydown', onKeydown);
-
-    setTimeout(() => {
-      confirmBtn.focus();
-    }, 50);
+    document.addEventListener('keydown', onKeydown, true);
   });
 }
 
@@ -1646,6 +1967,8 @@ function openParamModal(app, button) {
       savedParams = JSON.parse(localStorage.getItem(storageKey)) || {};
     } catch {}
 
+    const prevFocus = document.activeElement;
+    closeTransientMenus();
     fieldsEl.innerHTML = '';
     const paramDefs = Array.isArray(button.params) ? button.params : [];
 
@@ -1658,6 +1981,8 @@ function openParamModal(app, button) {
 
       const lbl = document.createElement('label');
       lbl.className = 'param-field-label';
+      const inputId = `param-field-${idx}-${p.name}`;
+      lbl.htmlFor = inputId;
       lbl.innerHTML = `${escapeHtml(p.label || p.name)} ${p.required ? '<span class="param-field-req">*</span>' : ''}`;
 
       const typeTag = document.createElement('span');
@@ -1674,6 +1999,7 @@ function openParamModal(app, button) {
 
       if (p.type === 'text') {
         const txt = document.createElement('textarea');
+        txt.id = inputId;
         txt.className = 'param-field-input param-field-textarea';
         txt.name = p.name;
         txt.placeholder = p.placeholder || '';
@@ -1684,15 +2010,17 @@ function openParamModal(app, button) {
         const chkRow = document.createElement('label');
         chkRow.className = 'param-field-checkbox-row';
         const chk = document.createElement('input');
+        chk.id = inputId;
         chk.type = 'checkbox';
         chk.name = p.name;
-        chk.checked = Boolean(currentVal);
+        chk.checked = parseBooleanParam(currentVal);
         const chkTxt = document.createElement('span');
         chkTxt.textContent = p.placeholder || p.label || p.name;
         chkRow.append(chk, chkTxt);
         group.appendChild(chkRow);
       } else if (p.type === 'select') {
         const sel = document.createElement('select');
+        sel.id = inputId;
         sel.className = 'param-field-input';
         sel.name = p.name;
         const opts = Array.isArray(p.options) ? p.options : [];
@@ -1711,6 +2039,7 @@ function openParamModal(app, button) {
         const wrap = document.createElement('div');
         wrap.className = 'param-field-secret-wrap';
         const inp = document.createElement('input');
+        inp.id = inputId;
         inp.type = 'password';
         inp.className = 'param-field-input';
         inp.name = p.name;
@@ -1720,7 +2049,8 @@ function openParamModal(app, button) {
         toggleBtn.type = 'button';
         toggleBtn.className = 'param-field-secret-toggle';
         toggleBtn.innerHTML = '👁️';
-        toggleBtn.title = '显示/隐藏密码';
+        toggleBtn.title = t('togglePassword');
+        toggleBtn.setAttribute('aria-label', t('togglePassword'));
         toggleBtn.addEventListener('click', () => {
           inp.type = inp.type === 'password' ? 'text' : 'password';
         });
@@ -1731,10 +2061,11 @@ function openParamModal(app, button) {
         const wrap = document.createElement('div');
         wrap.className = 'param-field-file-wrap';
         const inp = document.createElement('input');
+        inp.id = inputId;
         inp.type = 'text';
         inp.className = 'param-field-input';
         inp.name = p.name;
-        inp.placeholder = p.placeholder || (p.type === 'directory' ? '输入目录路径或拖拽文件夹至此...' : '输入文件路径或拖拽文件至此...');
+        inp.placeholder = p.placeholder || (p.type === 'directory' ? t('dirPlaceholder') : t('filePlaceholder'));
         inp.value = currentVal ?? '';
 
         wrap.addEventListener('dragover', (e) => {
@@ -1758,6 +2089,7 @@ function openParamModal(app, button) {
         group.appendChild(wrap);
       } else {
         const inp = document.createElement('input');
+        inp.id = inputId;
         inp.type = p.type === 'number' ? 'number' : 'text';
         inp.className = 'param-field-input';
         inp.name = p.name;
@@ -1772,6 +2104,11 @@ function openParamModal(app, button) {
 
     modal.classList.remove('hidden');
     modal.setAttribute('aria-hidden', 'false');
+    syncBackgroundInert();
+    requestAnimationFrame(() => {
+      const firstControl = fieldsEl.querySelector('input, select, textarea, button') || runBtn;
+      firstControl?.focus();
+    });
 
     let settled = false;
     let backdropMouseDown = false;
@@ -1788,41 +2125,61 @@ function openParamModal(app, button) {
       if (closeBtn) closeBtn.removeEventListener('click', onCancel);
       modal.removeEventListener('mousedown', onMousedown);
       modal.removeEventListener('click', onOverlay);
-      document.removeEventListener('keydown', onKeydown);
+      document.removeEventListener('keydown', onKeydown, true);
+      syncBackgroundInert();
+      if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+        prevFocus.focus();
+      }
       resolve(result);
     }
 
     function collectValues() {
       const result = {};
       for (const p of paramDefs) {
-        const el = formEl.elements[p.name];
+        const el = formEl.querySelector(`[name="${CSS.escape(p.name)}"]`);
         if (!el) continue;
+        if (p.type === 'number' && el.validity && !el.validity.valid) {
+          if (el.focus) el.focus();
+          toast(t('invalidNumberInput').replace('{name}', p.label || p.name), { error: true });
+          return null;
+        }
         let val;
         if (p.type === 'boolean') {
           val = el.checked;
         } else if (p.type === 'number') {
-          val = el.value.trim() !== '' ? Number(el.value) : (p.default ?? null);
+          const trimmed = el.value.trim();
+          if (trimmed !== '') {
+            val = Number(trimmed);
+            if (!Number.isFinite(val)) {
+              if (el.focus) el.focus();
+              toast(t('invalidNumberInput').replace('{name}', p.label || p.name), { error: true });
+              return null;
+            }
+          } else {
+            val = null;
+          }
         } else {
           val = el.value;
         }
 
         const isMissing = val === undefined || val === null || (typeof val === 'string' && val.trim() === '');
-        if (p.required && isMissing && (p.default === undefined || p.default === null || p.default === '')) {
+        if (p.required && isMissing) {
           if (el.focus) el.focus();
           toast(t('paramRequiredError').replace('{name}', p.label || p.name), { error: true });
           return null;
         }
-        result[p.name] = val;
+        result[p.name] = val === null && p.default !== undefined && p.default !== null ? p.default : val;
       }
       return result;
     }
 
     function onSubmit(e) {
       if (e) e.preventDefault();
+      if (settled) return;
       const params = collectValues();
       if (!params) return;
       try {
-        localStorage.setItem(storageKey, JSON.stringify(params));
+        localStorage.setItem(storageKey, JSON.stringify(redactSecretParams(paramDefs, params)));
       } catch {}
       cleanup(true);
       runButton(app, button, { params });
@@ -1830,10 +2187,13 @@ function openParamModal(app, button) {
 
     function onReset() {
       for (const p of paramDefs) {
-        const el = formEl.elements[p.name];
+        const el = formEl.querySelector(`[name="${CSS.escape(p.name)}"]`);
         if (!el) continue;
         if (p.type === 'boolean') {
-          el.checked = Boolean(p.default);
+          el.checked = parseBooleanParam(p.default);
+        } else if (p.type === 'select') {
+          el.value = p.default !== undefined && p.default !== null ? p.default : '';
+          if (el.selectedIndex === -1 && el.options.length > 0) el.selectedIndex = 0;
         } else {
           el.value = p.default !== undefined && p.default !== null ? p.default : '';
         }
@@ -1856,11 +2216,15 @@ function openParamModal(app, button) {
 
     function onKeydown(e) {
       if (e.key === 'Escape') {
-        e.stopPropagation();
-        cleanup(false);
-      } else if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') {
         e.preventDefault();
+        e.stopImmediatePropagation();
+        cleanup(false);
+      } else if (e.key === 'Enter' && !['TEXTAREA', 'SELECT', 'BUTTON'].includes(e.target?.tagName)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         onSubmit();
+      } else if (e.key === 'Tab') {
+        trapFocusInContainer(modal, e);
       }
     }
 
@@ -1871,7 +2235,7 @@ function openParamModal(app, button) {
     if (closeBtn) closeBtn.addEventListener('click', onCancel);
     modal.addEventListener('mousedown', onMousedown);
     modal.addEventListener('click', onOverlay);
-    document.addEventListener('keydown', onKeydown);
+    document.addEventListener('keydown', onKeydown, true);
   });
 }
 
@@ -1888,14 +2252,23 @@ async function clearCurrentAppHistory() {
   try {
     await api(`/api/apps/${encodeURIComponent(targetAppId)}/logs`, { method: 'DELETE' });
     toast(t('logsCleared'));
-    for (const [k, v] of activeLiveItems.entries()) {
-      if (v.appId === targetAppId) activeLiveItems.delete(k);
+    for (const [k, es] of activeRunStreams.entries()) {
+      if (k.startsWith(`${targetAppId}/`) && !activeLiveItems.get(k)?.running) {
+        try { es.close(); } catch {}
+        activeRunStreams.delete(k);
+      }
     }
-    dockState.history = [];
-    dockState.selectedId = null;
-    renderDockHistoryList();
-    renderDockOutput();
-    render();
+    for (const [k, v] of activeLiveItems.entries()) {
+      if (v.appId === targetAppId && !v.running) activeLiveItems.delete(k);
+    }
+    state.latestActivity[targetAppId] = null;
+    updateCardActivityStripDOM(targetAppId, null);
+    if (dockState.appId === targetAppId) {
+      dockState.history = dockState.history.filter((h) => h.running);
+      dockState.selectedId = dockState.history[0]?.id || null;
+      renderDockHistoryList();
+      renderDockOutput();
+    }
   } catch (err) {
     toast(t('requestFailed') + err.message, { error: true });
   }
@@ -1907,9 +2280,10 @@ async function clearCurrentAppHistory() {
 
 let drawerCleanup = null;
 
-function openDrawer({ title, body, foot }) {
+function openDrawer({ title, body, foot, returnFocusEl = null }) {
   const drawer = $('#drawer');
   const overlay = $('#overlay');
+  closeTransientMenus();
   drawer.innerHTML = '';
 
   const head = document.createElement('div');
@@ -1920,6 +2294,7 @@ function openDrawer({ title, body, foot }) {
 
   const closeBtn = document.createElement('button');
   closeBtn.className = 'popover-close-btn';
+  closeBtn.setAttribute('aria-label', t('cancel'));
   closeBtn.textContent = '×';
   closeBtn.addEventListener('click', closeDrawer);
 
@@ -1939,16 +2314,44 @@ function openDrawer({ title, body, foot }) {
   }
 
   if (drawerCleanup) drawerCleanup();
+  const prevFocus = returnFocusEl || document.activeElement;
+  function onDrawerKeydown(e) {
+    if (!drawerCleanup) return;
+    if (
+      !$('#confirmModal')?.classList.contains('hidden') ||
+      !$('#paramModal')?.classList.contains('hidden') ||
+      !$('#aiModal')?.classList.contains('hidden')
+    ) {
+      return;
+    }
+    if (e.key === 'Tab') {
+      trapFocusInContainer(drawer, e);
+    }
+  }
+  document.addEventListener('keydown', onDrawerKeydown, true);
+
   drawerCleanup = () => {
+    document.removeEventListener('keydown', onDrawerKeydown, true);
     drawer.classList.add('hidden');
     overlay.classList.add('hidden');
+    drawer.inert = true;
     drawer.setAttribute('aria-hidden', 'true');
     drawerCleanup = null;
+    syncBackgroundInert();
+    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+      prevFocus.focus();
+    }
   };
 
   drawer.classList.remove('hidden');
   overlay.classList.remove('hidden');
+  drawer.inert = false;
   drawer.setAttribute('aria-hidden', 'false');
+  syncBackgroundInert();
+  requestAnimationFrame(() => {
+    const target = drawer.querySelector('input:not([type="hidden"]), textarea, select, button:not(.popover-close-btn)') || closeBtn;
+    target?.focus();
+  });
 }
 
 function closeDrawer() {
@@ -1986,7 +2389,7 @@ function textArea(value = '') {
 }
 
 /* App Create / Edit Form */
-function openAppForm(app = null) {
+function openAppForm(app = null, { returnFocusEl = null } = {}) {
   const isEdit = !!app;
   const body = document.createElement('div');
   body.style.display = 'flex';
@@ -2018,13 +2421,26 @@ function openAppForm(app = null) {
   saveBtn.textContent = t('save');
   saveBtn.addEventListener('click', async () => {
     const id = isEdit ? app.id : (idInput.value.trim() || `app-${Math.random().toString(36).slice(2, 8)}`);
+    if (!isEdit && (!/^[a-z0-9-]+$/.test(id) || id === 'status')) {
+      return toast(t('invalidAppId'), { error: true });
+    }
+    const portCheck = validatePortInput(portInput.value);
+    if (!portCheck.valid) {
+      return toast(t('invalidPort'), { error: true });
+    }
+    const rawUrl = urlInput.value.trim();
+    if (rawUrl && !safeHttpUrl(rawUrl)) {
+      return toast(t('invalidUrl'), { error: true });
+    }
+
     const payload = {
       name: nameInput.value.trim(),
       description: descInput.value.trim(),
       dir: dirInput.value.trim() || null,
-      url: urlInput.value.trim() || null,
-      port: portInput.value.trim() ? Number(portInput.value.trim()) : null,
+      url: rawUrl || null,
+      port: portCheck.value,
     };
+    if (!isEdit) payload.id = id;
     if (!payload.name) return toast(t('nameRequired'), { error: true });
 
     try {
@@ -2049,7 +2465,7 @@ function openAppForm(app = null) {
     }
   });
 
-  openDrawer({ title: t(isEdit ? 'editApp' : 'addApp'), body, foot: [saveBtn] });
+  openDrawer({ title: t(isEdit ? 'editApp' : 'addApp'), body, foot: [saveBtn], returnFocusEl });
 }
 
 /* Button Create / Edit Form */
@@ -2237,7 +2653,7 @@ function openButtonForm(app, button = null) {
   addParamBtn.addEventListener('click', () => {
     paramsState.push({
       name: `param_${paramsState.length + 1}`,
-      label: `参数 ${paramsState.length + 1}`,
+      label: t('paramDefaultLabel').replace('{n}', String(paramsState.length + 1)),
       type: 'string',
       required: false,
       default: '',
@@ -2278,7 +2694,7 @@ function openButtonForm(app, button = null) {
       const chip = document.createElement('span');
       chip.className = 'param-chip';
       chip.textContent = `{{${p.name}}}`;
-      chip.title = `点击插入 {{${p.name}}} 到命令`;
+      chip.title = t('clickInsertParam').replace('{name}', p.name);
       chip.addEventListener('click', () => {
         const insertText = `{{${p.name}}}`;
         const start = commandInput.selectionStart ?? commandInput.value.length;
@@ -2333,14 +2749,24 @@ function openButtonForm(app, button = null) {
       typeSel.className = 'param-field-input';
       typeSel.style.fontSize = '11px';
       typeSel.innerHTML = `
-        <option value="string" ${p.type === 'string' ? 'selected' : ''}>${t('typeString')}</option>
-        <option value="number" ${p.type === 'number' ? 'selected' : ''}>${t('typeNumber')}</option>
-        <option value="text" ${p.type === 'text' ? 'selected' : ''}>${t('typeText')}</option>
-        <option value="boolean" ${p.type === 'boolean' ? 'selected' : ''}>${t('typeBoolean')}</option>
-        <option value="select" ${p.type === 'select' ? 'selected' : ''}>${t('typeSelect')}</option>
+        <option value="string" ${p.type === 'string' ? 'selected' : ''}>${escapeHtml(t('typeString'))}</option>
+        <option value="number" ${p.type === 'number' ? 'selected' : ''}>${escapeHtml(t('typeNumber'))}</option>
+        <option value="text" ${p.type === 'text' ? 'selected' : ''}>${escapeHtml(t('typeText'))}</option>
+        <option value="boolean" ${p.type === 'boolean' ? 'selected' : ''}>${escapeHtml(t('typeBoolean'))}</option>
+        <option value="select" ${p.type === 'select' ? 'selected' : ''}>${escapeHtml(t('typeSelect'))}</option>
+        <option value="secret" ${p.type === 'secret' ? 'selected' : ''}>${escapeHtml(t('typeSecret'))}</option>
+        <option value="file" ${p.type === 'file' ? 'selected' : ''}>${escapeHtml(t('typeFile'))}</option>
+        <option value="directory" ${p.type === 'directory' ? 'selected' : ''}>${escapeHtml(t('typeDirectory'))}</option>
       `;
       typeSel.addEventListener('change', (e) => {
         p.type = e.target.value;
+        if (p.type === 'number') {
+          if (typeof p.default === 'boolean' || (p.default !== '' && p.default !== null && !Number.isFinite(Number(p.default)))) {
+            p.default = '';
+          }
+        } else if (p.type === 'boolean') {
+          p.default = parseBooleanParam(p.default);
+        }
         renderParamsList();
       });
 
@@ -2364,7 +2790,13 @@ function openButtonForm(app, button = null) {
       defInp.className = 'param-field-input';
       defInp.style.fontSize = '11px';
       defInp.addEventListener('input', (e) => {
-        p.default = p.type === 'number' && e.target.value !== '' ? Number(e.target.value) : e.target.value;
+        if (p.type === 'number') {
+          const s = e.target.value.trim();
+          const n = Number(s);
+          p.default = s !== '' && Number.isFinite(n) ? n : s;
+        } else {
+          p.default = e.target.value;
+        }
       });
 
       const placeholderInp = textInput(p.placeholder ?? '', t('paramPlaceholder'));
@@ -2394,11 +2826,30 @@ function openButtonForm(app, button = null) {
       if (p.type === 'select') {
         const optRow = document.createElement('div');
         optRow.style.marginTop = '4px';
-        const optInp = textInput(Array.isArray(p.options) ? p.options.join(', ') : '', t('paramOptions'));
+        const formattedOptions = Array.isArray(p.options)
+          ? p.options
+              .map((o) =>
+                typeof o === 'object' && o !== null
+                  ? (o.label && o.label !== o.value ? `${o.value}:${o.label}` : String(o.value ?? ''))
+                  : String(o ?? '')
+              )
+              .join(', ')
+          : '';
+        const optInp = textInput(formattedOptions, t('paramOptions'));
         optInp.className = 'param-field-input';
         optInp.style.fontSize = '11px';
         optInp.addEventListener('input', (e) => {
-          p.options = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+          p.options = e.target.value
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((item) => {
+              const colonIdx = item.indexOf(':');
+              if (colonIdx > 0 && colonIdx < item.length - 1) {
+                return { value: item.slice(0, colonIdx).trim(), label: item.slice(colonIdx + 1).trim() };
+              }
+              return item;
+            });
         });
         optRow.appendChild(optInp);
         row.appendChild(optRow);
@@ -2420,7 +2871,29 @@ function openButtonForm(app, button = null) {
   saveBtn.textContent = t('save');
   saveBtn.addEventListener('click', async () => {
     const id = isEdit ? button.id : (idInput.value.trim() || `btn-${Math.random().toString(36).slice(2, 8)}`);
-    const validParams = paramsState.filter(p => p.name && p.name.trim());
+    if (!isEdit && !/^[a-z0-9-]+$/.test(id)) {
+      return toast(t('invalidButtonId'), { error: true });
+    }
+    const validParams = [];
+    const seenParamNames = new Set();
+    for (const rawParam of paramsState) {
+      const pName = String(rawParam?.name || '').trim();
+      if (!pName) continue;
+      if (UNSAFE_PARAM_NAMES.has(pName)) {
+        return toast(t('unsafeParamName').replace('{name}', pName), { error: true });
+      }
+      if (seenParamNames.has(pName)) {
+        return toast(t('duplicateParamName').replace('{name}', pName), { error: true });
+      }
+      seenParamNames.add(pName);
+      if (rawParam.type === 'select' && (!Array.isArray(rawParam.options) || rawParam.options.length === 0)) {
+        return toast(t('selectOptionsRequired').replace('{name}', rawParam.label || pName), { error: true });
+      }
+      if (rawParam.type === 'number' && rawParam.default !== '' && rawParam.default !== null && rawParam.default !== undefined && !Number.isFinite(Number(rawParam.default))) {
+        return toast(t('invalidNumberDefault').replace('{name}', rawParam.label || pName), { error: true });
+      }
+      validParams.push({ ...rawParam, name: pName });
+    }
     const payload = {
       label: labelInput.value.trim(),
       type: typeSelect.value,
@@ -2429,7 +2902,7 @@ function openButtonForm(app, button = null) {
       cwd: cwdInput.value.trim() || null,
       params: validParams,
     };
-    if (!payload.label) return toast(t('fieldsRequired'), { error: true });
+    if (!payload.label || !payload.command) return toast(t('fieldsRequired'), { error: true });
 
     const method = isEdit ? 'PATCH' : 'PUT';
     try {
@@ -2461,9 +2934,16 @@ function openButtonForm(app, button = null) {
       if (!ok) return;
       try {
         await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}`, { method: 'DELETE' });
+        const runKey = `${app.id}/${button.id}`;
+        if (activeRunStreams.has(runKey)) {
+          try { activeRunStreams.get(runKey).close(); } catch {}
+          activeRunStreams.delete(runKey);
+        }
+        activeLiveItems.delete(runKey);
         toast(t('deleteOk'));
         closeDrawer();
         loadApps();
+        if (dockState.appId === app.id) showDockForApp(app.id);
       } catch (err) {
         toast(t('requestFailed') + err.message, { error: true });
       }
@@ -2515,6 +2995,22 @@ async function deleteApp(app) {
   if (!ok) return;
   try {
     await api(`/api/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE' });
+    for (const [k, es] of activeRunStreams.entries()) {
+      if (k.startsWith(`${app.id}/`)) {
+        try { es.close(); } catch {}
+        activeRunStreams.delete(k);
+      }
+    }
+    for (const [k, v] of activeLiveItems.entries()) {
+      if (v.appId === app.id) activeLiveItems.delete(k);
+    }
+    delete state.latestActivity[app.id];
+    if (dockState.appId === app.id) {
+      dockState.appId = null;
+      dockState.history = [];
+      dockState.selectedId = null;
+      toggleDock(false);
+    }
     toast(t('deleteOk'));
     loadApps();
   } catch (err) {
@@ -2522,11 +3018,153 @@ async function deleteApp(app) {
   }
 }
 
+const MAX_LIVE_OUTPUT = 65536;
+
+function attachRunStream(app, button, liveItem = null) {
+  const runKey = `${app.id}/${button.id}`;
+  if (!liveItem) {
+    liveItem = activeLiveItems.get(runKey) || {
+      id: 'live-' + Date.now(),
+      appId: app.id,
+      buttonId: button.id,
+      label: button.label,
+      outputFormat: button.outputFormat || 'text',
+      running: true,
+      output: '',
+      startedAt: button.startedAt || Date.now()
+    };
+    activeLiveItems.set(runKey, liveItem);
+    if (dockState.appId === app.id && !dockState.history.some(h => h.id === liveItem.id)) {
+      dockState.history.unshift(liveItem);
+    }
+  }
+
+  if (activeRunStreams.has(runKey)) {
+    try { activeRunStreams.get(runKey).close(); } catch {}
+    activeRunStreams.delete(runKey);
+  }
+  const streamUrl = `/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/stream`;
+  const es = new EventSource(streamUrl);
+  activeRunStreams.set(runKey, es);
+
+  let rafPending = false;
+  let richThrottleTimer = null;
+  const scheduleOutputRender = () => {
+    const fmt = liveItem.outputFormat || 'text';
+    if (fmt === 'markdown' || fmt === 'json') {
+      if (richThrottleTimer) return;
+      richThrottleTimer = setTimeout(() => {
+        richThrottleTimer = null;
+        if (dockState.appId === app.id && dockState.selectedId === liveItem.id) {
+          renderDockOutput();
+        }
+      }, 250);
+      return;
+    }
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      if (dockState.appId === app.id && dockState.selectedId === liveItem.id) {
+        renderDockOutput();
+      }
+    });
+  };
+
+  es.addEventListener('init', (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.runId && data.runId !== liveItem.id) {
+        const oldId = liveItem.id;
+        liveItem.id = data.runId;
+        if (dockState.selectedId === oldId) dockState.selectedId = data.runId;
+        if (dockState.appId === app.id) renderDockHistoryList();
+      }
+      if (data.output) {
+        liveItem.output = String(data.output).slice(-MAX_LIVE_OUTPUT);
+        if (dockState.appId === app.id && dockState.selectedId === liveItem.id) renderDockOutput();
+      }
+    } catch {}
+  });
+
+  es.addEventListener('data', (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      if (data.chunk) {
+        liveItem.output = (liveItem.output + data.chunk).slice(-MAX_LIVE_OUTPUT);
+        scheduleOutputRender();
+      }
+    } catch {}
+  });
+
+  const finishStream = (exitCode, success, killed) => {
+    if (richThrottleTimer) {
+      clearTimeout(richThrottleTimer);
+      richThrottleTimer = null;
+    }
+    liveItem.running = false;
+    liveItem.exitCode = exitCode ?? null;
+    liveItem.success = success ?? (exitCode === 0);
+    liveItem.killed = killed ?? false;
+    activeLiveItems.delete(runKey);
+    if (dockState.appId === app.id) {
+      renderDockHistoryList();
+      if (dockState.selectedId === liveItem.id) renderDockOutput();
+    }
+    try { es.close(); } catch {}
+    if (activeRunStreams.get(runKey) === es) activeRunStreams.delete(runKey);
+    const liveApp = state.apps.find((a) => a.id === app.id);
+    const liveBtn = liveApp?.buttons?.find((b) => b.id === button.id) || button;
+    liveBtn.startedAt = null;
+    liveBtn.state = 'idle';
+    button.startedAt = null;
+    button.state = 'idle';
+    updateCardsTelemetry();
+    updateGlobalStats();
+    fetchLatestActivity(app.id);
+    loadApps();
+  };
+
+  es.addEventListener('end', (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      const src = data.lastResult || data;
+      if (!liveItem.output && src.output) {
+        liveItem.output = String(src.output).slice(-MAX_LIVE_OUTPUT);
+      }
+      finishStream(src.exitCode, src.success, src.killed);
+    } catch {
+      finishStream(null, false, false);
+    }
+  });
+
+  es.onerror = async () => {
+    try { es.close(); } catch {}
+    if (activeRunStreams.get(runKey) === es) activeRunStreams.delete(runKey);
+    if (!activeLiveItems.has(runKey)) return;
+    try {
+      const statusRes = await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/status`);
+      if (statusRes?.state === 'running') {
+        return; // Command continues running in background; syncRunningButtonsStatus polls completion
+      }
+      const res = statusRes?.lastResult;
+      if (res) {
+        if (!liveItem.output && res.output) {
+          liveItem.output = String(res.output).slice(-MAX_LIVE_OUTPUT);
+        }
+        finishStream(res.exitCode, res.success, res.killed);
+        return;
+      }
+    } catch {}
+    finishStream(null, false, false);
+  };
+}
+
 /* Run / Cancel Handlers */
 async function runButton(app, button, { params } = {}) {
   try {
     const payload = params ? { params } : {};
-    await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/run`, {
+    const runRes = await api(`/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -2536,7 +3174,6 @@ async function runButton(app, button, { params } = {}) {
     button.startedAt = Date.now();
     updateCardsTelemetry();
     updateGlobalStats();
-    render();
 
     if (button.type === 'exec') {
       const isSwitchingApp = dockState.appId !== app.id;
@@ -2546,14 +3183,14 @@ async function runButton(app, button, { params } = {}) {
       ensureCardVisibleAboveDock(app.id);
 
       const runKey = `${app.id}/${button.id}`;
-      const liveId = 'live-' + Date.now();
+      const runId = runRes?.runId || ('live-' + Date.now());
       const liveItem = {
-        id: liveId,
+        id: runId,
         appId: app.id,
         buttonId: button.id,
         label: button.label,
         outputFormat: button.outputFormat || 'text',
-        params: params || undefined,
+        params: params ? maskSecretParams(button.params || [], params) : undefined,
         running: true,
         output: '',
         startedAt: Date.now()
@@ -2562,7 +3199,7 @@ async function runButton(app, button, { params } = {}) {
 
       if (isSwitchingApp) {
         dockState.history = [liveItem];
-        dockState.selectedId = liveId;
+        dockState.selectedId = runId;
         renderDockHistoryList();
         renderDockOutput();
 
@@ -2572,9 +3209,12 @@ async function runButton(app, button, { params } = {}) {
           const activeRuns = Array.from(activeLiveItems.values()).filter(it => it.appId === app.id);
           const existingIds = new Set(entries.map(e => e.id));
           const unmergedLive = activeRuns.filter(it => !existingIds.has(it.id));
-          dockState.history = [...unmergedLive, ...entries];
+          const keepFinishedLive = !existingIds.has(liveItem.id) && !unmergedLive.some(it => it.id === liveItem.id);
+          dockState.history = keepFinishedLive
+            ? [liveItem, ...unmergedLive, ...entries]
+            : [...unmergedLive, ...entries];
           if (!dockState.selectedId || !dockState.history.some(h => h.id === dockState.selectedId)) {
-            dockState.selectedId = liveId;
+            dockState.selectedId = liveItem.id;
           }
           renderDockHistoryList();
           renderDockOutput();
@@ -2582,71 +3222,12 @@ async function runButton(app, button, { params } = {}) {
       } else {
         dockState.history = dockState.history.filter(h => !h.appId || h.appId === app.id);
         dockState.history.unshift(liveItem);
-        dockState.selectedId = liveId;
+        dockState.selectedId = runId;
         renderDockHistoryList();
         renderDockOutput();
       }
 
-      if (activeRunStreams.has(runKey)) {
-        try { activeRunStreams.get(runKey).close(); } catch {}
-        activeRunStreams.delete(runKey);
-      }
-
-      const streamUrl = `/api/apps/${encodeURIComponent(app.id)}/buttons/${encodeURIComponent(button.id)}/stream`;
-      const es = new EventSource(streamUrl);
-      activeRunStreams.set(runKey, es);
-
-      es.addEventListener('init', (e) => {
-        try {
-          const data = JSON.parse(e.data);
-          if (data.output) {
-            liveItem.output = data.output;
-            if (dockState.appId === app.id && dockState.selectedId === liveId) renderDockOutput();
-          }
-        } catch {}
-      });
-
-      es.addEventListener('data', (e) => {
-        try {
-          const data = JSON.parse(e.data);
-          if (data.chunk) {
-            liveItem.output += data.chunk;
-            if (dockState.appId === app.id && dockState.selectedId === liveId) renderDockOutput();
-          }
-        } catch {}
-      });
-
-      const finishStream = (exitCode, success, killed) => {
-        liveItem.running = false;
-        liveItem.exitCode = exitCode ?? 0;
-        liveItem.success = success ?? (liveItem.exitCode === 0);
-        liveItem.killed = killed ?? false;
-        activeLiveItems.delete(runKey);
-        if (dockState.appId === app.id) {
-          renderDockHistoryList();
-          if (dockState.selectedId === liveId) renderDockOutput();
-        }
-        try { es.close(); } catch {}
-        activeRunStreams.delete(runKey);
-        button.startedAt = null;
-        button.state = 'idle';
-        updateCardsTelemetry();
-        updateGlobalStats();
-        loadApps();
-      };
-
-      es.addEventListener('end', (e) => {
-        try {
-          const data = JSON.parse(e.data);
-          finishStream(data.exitCode, data.success, data.killed);
-        } catch {
-          finishStream(0, true, false);
-        }
-      });
-
-      es.onerror = () => {
-        finishStream(null, false, false);
-      };
+      attachRunStream(app, button, liveItem);
     }
   } catch (err) {
     button.startedAt = null;
@@ -2679,19 +3260,34 @@ async function cancelRun(app, button) {
    ========================================================================== */
 
 function toggleEnginePopover() {
+  closeTransientMenus({ keepPopover: true });
   const pop = $('#enginePopover');
-  pop.classList.toggle('hidden');
+  const btn = $('#engineBtn');
+  if (!pop) return;
+  const isNowHidden = pop.classList.toggle('hidden');
+  pop.setAttribute('aria-hidden', String(isNowHidden));
+  if (btn) btn.setAttribute('aria-expanded', String(!isNowHidden));
 }
 
 $('#engineBtn').addEventListener('click', toggleEnginePopover);
-$('#closeEnginePopoverBtn').addEventListener('click', () => $('#enginePopover').classList.add('hidden'));
+$('#closeEnginePopoverBtn').addEventListener('click', () => {
+  const pop = $('#enginePopover');
+  pop?.classList.add('hidden');
+  pop?.setAttribute('aria-hidden', 'true');
+  $('#engineBtn')?.setAttribute('aria-expanded', 'false');
+});
 
-async function waitForServer(maxSeconds = 15) {
-  for (let i = 0; i < maxSeconds; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
+async function waitForServer(maxSeconds = 15, { previousPid = null, expectedDaemon = null } = {}) {
+  const attempts = maxSeconds * 2;
+  for (let i = 0; i < attempts; i++) {
+    await new Promise((r) => setTimeout(r, 500));
     try {
       const response = await fetch('/api/health');
-      if (response.ok) return true;
+      if (!response.ok) continue;
+      const health = await response.json().catch(() => null);
+      if (previousPid !== null && health?.pid === previousPid) continue;
+      if (expectedDaemon !== null && typeof health?.daemon === 'boolean' && health.daemon !== expectedDaemon) continue;
+      return true;
     } catch {}
   }
   return false;
@@ -2701,13 +3297,20 @@ $('#daemonSwitch').addEventListener('change', async (e) => {
   const enabled = e.target.checked;
   e.target.disabled = true;
   try {
-    await api('/api/system/daemon', {
+    const health = await fetch('/api/health').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const previousPid = health?.pid ?? null;
+    const res = await api('/api/system/daemon', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled }),
     });
+    if (res.already) {
+      toast(t('daemonOn'));
+      await loadSystem();
+      return;
+    }
     toast(t('switching'));
-    const recovered = await waitForServer(15);
+    const recovered = await waitForServer(15, { previousPid, expectedDaemon: enabled });
     if (recovered) {
       toast(enabled ? t('daemonOn') : t('daemonOff'));
       await loadSystem();
@@ -2727,7 +3330,6 @@ $('#startupSwitch').addEventListener('change', async (e) => {
   const enabled = e.target.checked;
   e.target.disabled = true;
   try {
-    toast(t('waitingAuth'));
     const res = await api('/api/system/startup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2779,14 +3381,17 @@ function showManualStartupDialog(command, enabled) {
 
 const searchInput = $('#searchInput');
 const clearSearchBtn = $('#clearSearchBtn');
+let searchDebounceTimer = null;
 
 searchInput.addEventListener('input', (e) => {
   state.searchQuery = e.target.value;
   clearSearchBtn.classList.toggle('hidden', !state.searchQuery);
-  render();
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(render, 120);
 });
 
 clearSearchBtn.addEventListener('click', () => {
+  clearTimeout(searchDebounceTimer);
   searchInput.value = '';
   state.searchQuery = '';
   clearSearchBtn.classList.add('hidden');
@@ -2795,6 +3400,7 @@ clearSearchBtn.addEventListener('click', () => {
 });
 
 $('#resetSearchBtn').addEventListener('click', () => {
+  clearTimeout(searchDebounceTimer);
   searchInput.value = '';
   state.searchQuery = '';
   clearSearchBtn.classList.add('hidden');
@@ -2806,14 +3412,23 @@ $('#langBtn').addEventListener('click', () => {
   const next = currentLang === 'zh' ? 'en' : 'zh';
   setLang(next);
   $('#langBtn').textContent = t('langName');
+  const fsText = $('#fsText');
+  if (fsText) {
+    fsText.textContent = $('#dockPanel')?.classList.contains('expanded') ? t('restore') : t('fullscreen');
+  }
   updateEngineHubUI();
   updateGlobalStats();
   render();
+  if (dockState.appId && !$('#dockPanel')?.classList.contains('collapsed')) {
+    renderDockHistoryList();
+    renderDockOutput();
+  }
 });
 $('#langBtn').textContent = t('langName');
 
 // AI Integration Modal
 let mcpConfigCache = null;
+let mcpConfigError = null;
 let currentMcpTab = 'stdio';
 
 async function openAiModal() {
@@ -2826,25 +3441,25 @@ async function openAiModal() {
   const copyDocBtn = $('#aiCopyDocBtn');
   const closeBtn = $('#aiModalCloseBtn');
 
+  const prevFocus = document.activeElement;
+  closeTransientMenus();
   modal.classList.remove('hidden');
   modal.setAttribute('aria-hidden', 'false');
+  syncBackgroundInert();
+  setTimeout(() => closeBtn?.focus(), 20);
 
   function renderMcpCode() {
+    if (tipEl) {
+      tipEl.innerHTML = renderSafeHtml(currentMcpTab === 'stdio' ? t('aiTipStdio') : t('aiTipSse'));
+    }
     if (!mcpConfigCache) {
-      codeBlock.textContent = '// 加载中...';
+      codeBlock.textContent = mcpConfigError
+        ? `// ${t('requestFailed')}${mcpConfigError}`
+        : t('loadingText');
       return;
     }
     const config = currentMcpTab === 'stdio' ? mcpConfigCache.stdioConfig : mcpConfigCache.sseConfig;
     codeBlock.textContent = JSON.stringify(config, null, 2);
-    if (tipEl) {
-      tipEl.innerHTML = currentMcpTab === 'stdio'
-        ? (currentLang === 'zh'
-          ? '直接贴入 <code>claude_desktop_config.json</code> 或 <code>.cursor/mcp.json</code> 即可。'
-          : 'Paste directly into <code>claude_desktop_config.json</code> or <code>.cursor/mcp.json</code>.')
-        : (currentLang === 'zh'
-          ? '适用于远程 Agent 或 Web 客户端直连 SSE 端点。'
-          : 'Suitable for remote Agents or Web clients connecting to SSE endpoint.');
-    }
   }
 
   tabStdio.onclick = () => {
@@ -2876,20 +3491,44 @@ async function openAiModal() {
     }
   };
 
+  let backdropMouseDown = false;
+  function onAiMousedown(e) {
+    backdropMouseDown = (e.target === modal);
+  }
+  function onAiTabKeydown(e) {
+    if (!modal.classList.contains('hidden') && e.key === 'Tab') {
+      trapFocusInContainer(modal, e);
+    }
+  }
+  document.addEventListener('keydown', onAiTabKeydown, true);
+
   function closeModal() {
+    document.removeEventListener('keydown', onAiTabKeydown, true);
+    modal.removeEventListener('mousedown', onAiMousedown);
     modal.classList.add('hidden');
     modal.setAttribute('aria-hidden', 'true');
+    aiModalCloseHandler = null;
+    syncBackgroundInert();
+    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+      prevFocus.focus();
+    }
   }
 
+  aiModalCloseHandler = closeModal;
   closeBtn.onclick = closeModal;
+  modal.addEventListener('mousedown', onAiMousedown);
   modal.onclick = (e) => {
-    if (e.target === modal) closeModal();
+    if (e.target === modal && backdropMouseDown) closeModal();
+    backdropMouseDown = false;
   };
 
   if (!mcpConfigCache) {
+    mcpConfigError = null;
+    renderMcpCode();
     try {
       mcpConfigCache = await api('/api/system/mcp-config');
     } catch (err) {
+      mcpConfigError = err.message || 'Unknown error';
       console.error('Failed to load MCP config:', err);
     }
   }
@@ -2903,14 +3542,64 @@ $('#addAppBtn').addEventListener('click', () => openAppForm());
 document.querySelector('[data-action="add-app"]').addEventListener('click', () => openAppForm());
 $('#overlay').addEventListener('click', closeDrawer);
 
-// Keyboard Shortcuts
+let aiModalCloseHandler = null;
+
+// Keyboard Shortcuts (close top-most open layer on Escape before Dock)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    closeDrawer();
-    $('#enginePopover').classList.add('hidden');
-    $('#aiModal').classList.add('hidden');
-    $('#aiModal').setAttribute('aria-hidden', 'true');
+    const aiModal = $('#aiModal');
+    if (aiModal && !aiModal.classList.contains('hidden')) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (aiModalCloseHandler) {
+        aiModalCloseHandler();
+      } else {
+        aiModal.classList.add('hidden');
+        aiModal.setAttribute('aria-hidden', 'true');
+        syncBackgroundInert();
+      }
+      return;
+    }
+    const dock = $('#dockPanel');
+    const dockSearchInput = $('#dockSearchInput');
+    if (document.activeElement === dockSearchInput) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      dockSearchInput?.blur();
+      return;
+    }
+    if (dock && dock.classList.contains('expanded')) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      toggleDockExpand();
+      return;
+    }
+    if (drawerCleanup) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeDrawer();
+      return;
+    }
+    const pop = $('#enginePopover');
+    if (pop && !pop.classList.contains('hidden')) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      pop.classList.add('hidden');
+      pop.setAttribute('aria-hidden', 'true');
+      const engineBtn = $('#engineBtn');
+      engineBtn?.setAttribute('aria-expanded', 'false');
+      engineBtn?.focus?.();
+      return;
+    }
+    if (document.querySelector('.card-dropdown-menu:not(.hidden)')) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeTransientMenus({ keepPopover: true });
+      return;
+    }
     if (document.activeElement === searchInput) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       searchInput.blur();
     }
   }
@@ -2925,8 +3614,10 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => {
   const pop = $('#enginePopover');
   const btn = $('#engineBtn');
-  if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !btn.contains(e.target)) {
+  if (pop && btn && !pop.classList.contains('hidden') && !pop.contains(e.target) && !btn.contains(e.target)) {
     pop.classList.add('hidden');
+    pop.setAttribute('aria-hidden', 'true');
+    btn.setAttribute('aria-expanded', 'false');
   }
 });
 
@@ -2939,6 +3630,9 @@ function setMode(mode) {
   if (moon && sun) {
     moon.classList.toggle('hidden', mode === 'light');
     sun.classList.toggle('hidden', mode === 'dark');
+  }
+  if (mermaidInstance && dockState.appId && !$('#dockPanel')?.classList.contains('collapsed')) {
+    renderDockOutput();
   }
 }
 
@@ -2975,7 +3669,7 @@ function initTheme() {
 
 window.addEventListener('click', (e) => {
   if (!e.target.closest('.card-more-wrap')) {
-    document.querySelectorAll('.card-dropdown-menu').forEach(m => m.classList.add('hidden'));
+    closeTransientMenus({ keepPopover: true });
   }
 });
 
@@ -2993,6 +3687,7 @@ state.pollTimer = setInterval(refreshAppStatusBackground, 8000);
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    ensureElapsedTicker();
     refreshAppStatusBackground();
   }
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -362,4 +363,191 @@ test('MCP Server provides appdeck://apps, appdeck://apps/{appId} and appdeck://g
     () => client.readResource({ uri: 'appdeck://apps/non-existent' }),
     /not found/i
   );
+});
+
+test('MCP offline run_button enforces wait_timeout_ms and masks secret params', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'appdeck-mcp-timeout-'));
+  const store = await new Store({ dataDir }).init();
+  store.upsertApp({
+    ...SAMPLE_APP,
+    buttons: [
+      ...SAMPLE_APP.buttons,
+      {
+        id: 'secret-btn',
+        label: 'Secret Btn',
+        type: 'exec',
+        command: 'echo "$PARAM_TOK"',
+        params: [{ name: 'tok', label: 'Token', type: 'secret', required: true }],
+      },
+    ],
+  });
+
+  const mcpServer = createMcpServer({ store, baseUrl: 'http://127.0.0.1:59998' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'timeout-client', version: '1.0.0' }, { capabilities: {} });
+  await Promise.all([mcpServer.connect(st), client.connect(ct)]);
+  t.after(async () => {
+    try { await client.close(); } catch {}
+    try { await mcpServer.close(); } catch {}
+  });
+
+  // 1. Timeout returns error quickly instead of waiting 5s
+  const t0 = Date.now();
+  const timeoutRes = await client.callTool({
+    name: 'run_button',
+    arguments: { app_id: 'mcp-demo', button_id: 'sleep-btn', wait_timeout_ms: 150 },
+  });
+  assert.equal(timeoutRes.isError, true);
+  assert.match(timeoutRes.content[0].text, /timeout|running/i);
+  assert.ok(Date.now() - t0 < 2000);
+
+  // Stop the lingering offline child by running wait=0 or ensure secret masks cleanly
+  const secRes = await client.callTool({
+    name: 'run_button',
+    arguments: { app_id: 'mcp-demo', button_id: 'secret-btn', params: { tok: 'hidden-val-99' }, wait_timeout_ms: 3000 },
+  });
+  assert.ok(!secRes.isError);
+  const secData = JSON.parse(secRes.content[0].text);
+  assert.equal(secData.params.tok, '***');
+
+  // 2. Negative limit or invalid button_id in get_app_logs
+  const badBtnLogs = await client.callTool({
+    name: 'get_app_logs',
+    arguments: { app_id: 'mcp-demo', button_id: 'does-not-exist' },
+  });
+  assert.equal(badBtnLogs.isError, true);
+});
+
+test('Importing src/mcp.js or running it does not boot HTTP server under NODE_APP_INSTANCE', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    ['-e', `import('./src/mcp.js').then(() => console.log('IMPORT_OK'))`],
+    {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      env: { ...process.env, NODE_APP_INSTANCE: '0' },
+      timeout: 12000,
+    }
+  );
+  assert.equal(stdout.trim(), 'IMPORT_OK');
+  assert.equal(stderr.trim(), '');
+});
+
+test('MCP online TimeoutError does not trigger offline double execution and large wait_timeout_ms clamps safely', async (t) => {
+  const http = await import('node:http');
+  const dataDir = await mkdtemp(join(tmpdir(), 'appdeck-mcp-clamp-'));
+  const store = await new Store({ dataDir }).init();
+  store.upsertApp({
+    id: 'clamp-app',
+    name: 'Clamp',
+    dir: tmpdir(),
+    buttons: [{ id: 'fast', label: 'Fast', type: 'exec', command: 'echo clamp-ok' }],
+  });
+  await store.save();
+
+  // Offline wait_timeout_ms > 2^31 - 1 must wait normally instead of overflowing Node timer to 1ms
+  const client = new Client({ name: 'test-clamp', version: '1.0.0' });
+  const mcpServer = createMcpServer({ store, baseUrl: 'http://127.0.0.1:1' });
+  const [cTrans, sTrans] = InMemoryTransport.createLinkedPair();
+  await Promise.all([mcpServer.connect(sTrans), client.connect(cTrans)]);
+  t.after(() => Promise.allSettled([client.close(), mcpServer.close()]));
+
+  const hugeTimeoutRes = await client.callTool({
+    name: 'run_button',
+    arguments: { app_id: 'clamp-app', button_id: 'fast', wait_timeout_ms: 9999999999 },
+  });
+  assert.equal(hugeTimeoutRes.isError, false);
+  const parsed = JSON.parse(hugeTimeoutRes.content[0].text);
+  assert.equal(parsed.exitCode, 0);
+
+  // Slow HTTP response exceeding timeout must NOT fall back to offline store execution
+  let slowServer;
+  slowServer = http.createServer((req, res) => {
+    if (req.url.endsWith('/run')) {
+      setTimeout(() => {
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ state: 'running', runId: 'r_slow' }));
+      }, 250);
+    }
+  });
+  await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { slowServer.closeAllConnections?.(); slowServer.close(); });
+
+  let markerRunCount = 0;
+  const storeSpy = await new Store({ dataDir: await mkdtemp(join(tmpdir(), 'appdeck-mcp-spy-')) }).init();
+  storeSpy.upsertApp({
+    id: 'double-app',
+    name: 'Double',
+    dir: tmpdir(),
+    buttons: [{ id: 'srv', label: 'Srv', type: 'exec', command: 'echo SHOULD_NOT_RUN_OFFLINE' }],
+  });
+  await storeSpy.save();
+  const origAddHistory = storeSpy.addHistory.bind(storeSpy);
+  storeSpy.addHistory = (...args) => { markerRunCount++; return origAddHistory(...args); };
+
+  const client2 = new Client({ name: 'test-timeout', version: '1.0.0' });
+  const mcp2 = createMcpServer({
+    store: storeSpy,
+    baseUrl: `http://127.0.0.1:${slowServer.address().port}`,
+    httpTimeoutMs: 80,
+  });
+  const [c2, s2] = InMemoryTransport.createLinkedPair();
+  await Promise.all([mcp2.connect(s2), client2.connect(c2)]);
+  t.after(() => Promise.allSettled([client2.close(), mcp2.close()]));
+
+  const timeoutCall = await client2.callTool({
+    name: 'run_button',
+    arguments: { app_id: 'double-app', button_id: 'srv' },
+  });
+  assert.equal(timeoutCall.isError, true);
+  assert.equal(markerRunCount, 0);
+});
+
+test('MCP online get_app_logs queries button logs directly (>200 newer logs) and errors on missing button', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'appdeck-mcp-logs-'));
+  const store = await new Store({ dataDir }).init();
+  store.upsertApp({
+    id: 'logapp',
+    name: 'LogApp',
+    dir: tmpdir(),
+    buttons: [
+      { id: 'oldbtn', label: 'Old', type: 'exec', command: 'echo old' },
+      { id: 'newbtn', label: 'New', type: 'exec', command: 'echo new' },
+    ],
+  });
+  for (let i = 0; i < 5; i++) {
+    store.addHistory('logapp', 'oldbtn', { id: `ro${i}`, startedAt: 1000 + i, exitCode: 0, success: true, summary: `o${i}`, output: `o${i}` });
+  }
+  for (let i = 0; i < 205; i++) {
+    store.addHistory('logapp', 'newbtn', { id: `rn${i}`, startedAt: 10000 + i, exitCode: 0, success: true, summary: `n${i}`, output: `n${i}` });
+  }
+  await store.save();
+  await store.saveHistory();
+
+  const httpServer = createServer({ store });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); });
+
+  const client = new Client({ name: 'test-logs', version: '1.0.0' });
+  const mcp = createMcpServer({ store, baseUrl });
+  const [c, s] = InMemoryTransport.createLinkedPair();
+  await Promise.all([mcp.connect(s), client.connect(c)]);
+  t.after(() => Promise.allSettled([client.close(), mcp.close()]));
+
+  const oldLogs = await client.callTool({
+    name: 'get_app_logs',
+    arguments: { app_id: 'logapp', button_id: 'oldbtn', limit: 10 },
+  });
+  assert.equal(oldLogs.isError, false);
+  const parsed = JSON.parse(oldLogs.content[0].text);
+  assert.equal(parsed.length, 5);
+
+  const missingBtn = await client.callTool({
+    name: 'get_app_logs',
+    arguments: { app_id: 'logapp', button_id: 'missing', limit: 10 },
+  });
+  assert.equal(missingBtn.isError, true);
 });

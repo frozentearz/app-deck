@@ -26,6 +26,8 @@ const I18N = {
     buttonCommand: '执行命令',
     buttonCwd: '工作目录',
     save: '保存',
+    confirm: '确认',
+    confirmTitle: '操作确认',
     cancel: '取消',
     delete: '删除',
     edit: '编辑',
@@ -73,9 +75,11 @@ const I18N = {
     langName: 'English',
     searchPlaceholder: '搜索项目、命令、路径、端口 (⌘K)',
     engineStatus: '系统引擎',
-    engineRunning: 'pm2 托管中',
+    engineRunning: '系统托管中',
     engineStandalone: '独立进程',
-    engineMissing: '未装 pm2',
+    engineMissing: '系统未支持',
+    pm2Ready: '已安装 (托管按钮可用)',
+    pm2NotInstalled: '未安装 (仅影响托管按钮)',
     engineTitle: '系统引擎与守护配置',
     engineDesc: '管理 App-Deck 本身的服务常驻、崩溃自愈与系统开机自启',
     managedBadge: 'pm2 托管',
@@ -154,8 +158,8 @@ const I18N = {
     managedBadgeDesc: '(pm2 守护/崩溃自愈)',
     commandPlaceholder: '例如: npm run dev 或 python3 -c "..."',
     emptySub: '支持常驻服务 pm2 守护与单次脚本执行，也可让 AI 自动登记',
-    daemonSub: '由 pm2 守护后台运行，自动重启崩溃进程',
-    startupSub: '开机自动拉起 pm2 与 App-Deck 控制台',
+    daemonSub: '由系统原生服务托管后台运行，支持崩溃自动重启',
+    startupSub: '登录系统时自动启动 App-Deck 控制台',
     pm2StatusLabel: 'pm2 状态:',
     listenPortLabel: '运行端口:',
     paramConfig: '动态参数配置 (Params)',
@@ -173,6 +177,33 @@ const I18N = {
     typeNumber: '数字 (number)',
     typeSelect: '下拉选单 (select)',
     typeBoolean: '开关 (boolean)',
+    typeSecret: '密码密钥 (secret)',
+    typeFile: '文件路径 (file)',
+    typeDirectory: '文件夹 (directory)',
+    filePlaceholder: '输入文件路径或拖拽文件至此...',
+    dirPlaceholder: '输入目录路径或拖拽文件夹至此...',
+    togglePassword: '显示/隐藏密码',
+    mermaidSyntaxWarning: '⚠️ 拓扑语法待修正',
+    loadingText: '// 加载中...',
+    renderingDiagram: '正在渲染拓扑图...',
+    syntaxError: '语法错误',
+    invalidJsonOutput: '(非有效 JSON)',
+    noOutputText: '(暂无输出)',
+    doneStatus: '已完成',
+    paramDefaultLabel: '参数 {n}',
+    clickInsertParam: '点击插入 {{{name}}} 到命令',
+    aiTipStdio: '直接贴入 <code>claude_desktop_config.json</code> 或 <code>.cursor/mcp.json</code> 即可。',
+    aiTipSse: '适用于远程 Agent 或 Web 客户端直连 SSE 端点。',
+    invalidPort: '服务端口必须是 1-65535 之间的整数',
+    invalidAppId: '项目标识仅支持小写字母、数字和连字符 (-)',
+    invalidUrl: '访问地址必须以 http:// 或 https:// 开头',
+    toggleModeTitle: '切换深色/浅色模式',
+    themeAccentTitle: '主题强调色',
+    engineBtnTitle: '查看系统引擎与守护配置',
+    copyAiUsageTitle: '复制 AI 接入文档与 MCP 配置',
+    resizeDockTitle: '拖拽调整高度',
+    clearHistoryTitle: '清空该项目记录',
+    closeEscTitle: '关闭 (Esc)',
     paramModalTitle: '执行参数配置',
     paramModalDesc: '配置运行参数并按 Enter 立即执行',
     resetDefaults: '重置默认值',
@@ -190,6 +221,13 @@ const I18N = {
     aiModalDocDesc: '包含完整 RESTful 接口与工程规范，用于网页端 ChatGPT / DeepSeek 对话',
     aiModalCopyDoc: '复制全量 AI 文档',
     mcpConfigCopied: 'MCP 配置已复制到剪贴板，贴入 mcp.json 即可生效',
+    appTitle: 'App-Deck : 控制台与项目台账',
+    invalidButtonId: '按钮标识仅支持小写字母、数字和连字符 (-)',
+    duplicateParamName: '参数变量名「{name}」重复',
+    unsafeParamName: '参数变量名不能使用保留字「{name}」',
+    selectOptionsRequired: '下拉参数「{name}」必须至少配置一个选项',
+    invalidNumberDefault: '数字参数「{name}」的默认值无效',
+    invalidNumberInput: '参数「{name}」必须输入有效数字',
   },
   en: {
     daemon: 'Daemon',
@@ -218,6 +256,8 @@ const I18N = {
     buttonCommand: 'Command',
     buttonCwd: 'Working Dir',
     save: 'Save',
+    confirm: 'Confirm',
+    confirmTitle: 'Confirmation',
     cancel: 'Cancel',
     delete: 'Delete',
     edit: 'Edit',
@@ -265,9 +305,11 @@ const I18N = {
     langName: '中文',
     searchPlaceholder: 'Search projects, commands, dir, port (⌘K)',
     engineStatus: 'System Engine',
-    engineRunning: 'pm2 Managed',
+    engineRunning: 'Service Managed',
     engineStandalone: 'Standalone',
-    engineMissing: 'pm2 Missing',
+    engineMissing: 'Unsupported',
+    pm2Ready: 'Installed (managed ready)',
+    pm2NotInstalled: 'Missing (managed unavailable)',
     engineTitle: 'Engine & Daemon Control',
     engineDesc: 'Manage App-Deck background residency and system auto-start',
     managedBadge: 'pm2 Managed',
@@ -346,8 +388,8 @@ const I18N = {
     managedBadgeDesc: '(pm2 daemon, auto restart)',
     commandPlaceholder: 'e.g. npm run dev or python3 -c "..."',
     emptySub: 'Supports pm2 background daemon & single-run scripts, or automated registration via AI',
-    daemonSub: 'Managed in background by pm2 with automatic crash recovery',
-    startupSub: 'Automatically launches pm2 and App-Deck console on boot',
+    daemonSub: 'Managed by OS native service with automatic crash recovery',
+    startupSub: 'Automatically launch App-Deck console at system login',
     pm2StatusLabel: 'pm2 Status:',
     listenPortLabel: 'Listen Port:',
     paramConfig: 'Dynamic Parameters (Params)',
@@ -365,6 +407,33 @@ const I18N = {
     typeNumber: 'Number (number)',
     typeSelect: 'Dropdown Menu (select)',
     typeBoolean: 'Toggle Switch (boolean)',
+    typeSecret: 'Secret / Password (secret)',
+    typeFile: 'File Path (file)',
+    typeDirectory: 'Folder Path (directory)',
+    filePlaceholder: 'Enter file path or drag & drop file here...',
+    dirPlaceholder: 'Enter directory path or drag & drop folder here...',
+    togglePassword: 'Show/Hide Password',
+    mermaidSyntaxWarning: '⚠️ Syntax error in diagram',
+    loadingText: '// Loading...',
+    renderingDiagram: 'Rendering diagram...',
+    syntaxError: 'Syntax error',
+    invalidJsonOutput: '(Invalid JSON)',
+    noOutputText: '(No output)',
+    doneStatus: 'done',
+    paramDefaultLabel: 'Param {n}',
+    clickInsertParam: 'Click to insert {{{name}}} into command',
+    aiTipStdio: 'Paste directly into <code>claude_desktop_config.json</code> or <code>.cursor/mcp.json</code>.',
+    aiTipSse: 'Suitable for remote Agents or Web clients connecting to SSE endpoint.',
+    invalidPort: 'Port must be an integer between 1 and 65535',
+    invalidAppId: 'Project ID only allows a-z, 0-9, and -',
+    invalidUrl: 'URL must start with http:// or https://',
+    toggleModeTitle: 'Toggle Dark / Light Mode',
+    themeAccentTitle: 'Theme Accent',
+    engineBtnTitle: 'System Engine & Daemon Settings',
+    copyAiUsageTitle: 'Copy AI Integration & MCP Config',
+    resizeDockTitle: 'Drag to resize height',
+    clearHistoryTitle: 'Clear project run history',
+    closeEscTitle: 'Close (Esc)',
     paramModalTitle: 'Run Parameters',
     paramModalDesc: 'Configure execution parameters and press Enter to run',
     resetDefaults: 'Reset Defaults',
@@ -382,30 +451,49 @@ const I18N = {
     aiModalDocDesc: 'Contains RESTful API specs and protocols for web-based ChatGPT / DeepSeek chats',
     aiModalCopyDoc: 'Copy Full AI Guide',
     mcpConfigCopied: 'MCP configuration copied to clipboard! Paste into mcp.json to activate.',
+    appTitle: 'App-Deck : Console & Project Deck',
+    invalidButtonId: 'Button ID only allows a-z, 0-9, and -',
+    duplicateParamName: 'Duplicate parameter name "{name}"',
+    unsafeParamName: 'Parameter name "{name}" is reserved',
+    selectOptionsRequired: 'Select parameter "{name}" requires at least one option',
+    invalidNumberDefault: 'Default value for number parameter "{name}" is invalid',
+    invalidNumberInput: 'Parameter "{name}" must be a valid number',
   },
 };
 
-let currentLang = localStorage.getItem('appdeck-lang') || 'zh';
+const hasBrowserStorage = typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+let currentLang = (hasBrowserStorage && window.localStorage.getItem('appdeck-lang')) || 'zh';
+if (currentLang !== 'zh' && currentLang !== 'en') currentLang = 'zh';
 
-export { currentLang };
+export { I18N, currentLang };
 
 export function t(key) {
   return I18N[currentLang]?.[key] ?? I18N.zh[key] ?? key;
 }
 
 export function setLang(lang) {
-  currentLang = lang;
-  localStorage.setItem('appdeck-lang', lang);
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
-    el.textContent = t(el.dataset.i18n);
-  });
-  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
-    el.placeholder = t(el.dataset.i18nPlaceholder);
-  });
-  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
-    el.title = t(el.dataset.i18nTitle);
-  });
+  const safeLang = lang === 'en' ? 'en' : 'zh';
+  currentLang = safeLang;
+  if (hasBrowserStorage) {
+    window.localStorage.setItem('appdeck-lang', safeLang);
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = safeLang === 'zh' ? 'zh-CN' : 'en';
+    document.title = t('appTitle');
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = t(el.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPlaceholder);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      const val = t(el.dataset.i18nTitle);
+      el.title = val;
+      if (el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', val);
+      }
+    });
+  }
 }
 
 export function initI18n() {
